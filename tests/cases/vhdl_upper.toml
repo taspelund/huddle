@@ -1,0 +1,4 @@
+port_list = "auto"
+
+[vhdl]
+keyword_case = "upper"

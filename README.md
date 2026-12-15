@@ -1,0 +1,113 @@
+# hdlfmt
+
+A SystemVerilog, Verilog and VHDL formatter written from scratch in Rust,
+built on the "pretty expressive" printer of Porncharoenwase, Pombrio and
+Torlak ([paper](https://arxiv.org/abs/2310.01530)), the approach
+[apfmt](https://spirali.github.io/blog/apfmt/) uses for Rust.
+
+Instead of deciding line breaks greedily from left to right, hdlfmt
+describes every layout it considers as a small Doc DAG and lets a resolver
+pick the cheapest one: no overflow first, then the fewest lines, then style
+preferences. Each output is checked to contain exactly the tokens and
+comments of the input; if it does not, the file is left alone.
+
+```
+cargo install --path .
+hdlfmt rtl/ tb/             # format in place (honors .gitignore and `exclude`)
+hdlfmt --check .            # list unformatted files, exit 1 if any
+hdlfmt < in.sv > out.sv     # stdin to stdout
+hdlfmt --stdin-filepath rtl/top.sv < rtl/top.sv   # config and language from the path
+```
+
+## Configuration
+
+hdlfmt reads the nearest `hdlfmt.toml` or `.hdlfmt.toml` above each file.
+Omitted keys take these defaults; unknown keys are errors.
+`hdlfmt --print-config [path]` shows the effective config.
+
+```toml
+max_width = 100                  # lines longer than this count as overflow
+indent_width = 2                 # continuation lines get two levels
+blank_lines_upper_bound = 1
+port_list = "vertical"           # module/entity ports: "vertical" or "auto"
+instance_connections = "vertical"  # instance/port map connections: "vertical" or "auto"
+align = true                     # ports, declarations, connections, case items, assignment runs
+align_trailing_comments = true
+trailing_comment_spaces = 2
+spaces_in_index_arithmetic = false # [W-1:0] rather than [W - 1:0]
+v_files = "verilog-2005"         # keywords for .v/.vh: "verilog-2005" or "systemverilog"
+exclude = ["vendor/**"]          # globs relative to this file, skipped by directory walks
+
+[vhdl]
+keyword_case = "lower"           # "lower", "upper" or "preserve"
+```
+
+### Helix
+
+```toml
+[[language]]
+name = "verilog"
+formatter = { command = "hdlfmt", args = ["--stdin-filepath", "%{buffer_name}"] }
+auto-format = true
+```
+
+The same entry works for `systemverilog` and `vhdl`.
+
+## How it works
+
+1. **Lex.** A lossless lexer attaches comments, compiler directives and
+   attributes to tokens as trivia, so the parser never sees them.
+2. **Build the Doc.** A recursive-descent parser turns each construct into
+   Doc nodes that list its possible layouts. It decides nothing about line
+   breaks unless a style rule demands one.
+3. **Resolve.** For each Doc node and start position the resolver keeps only
+   the Pareto frontier of layouts over (cost, end column of the last line).
+   Cost is (overflow, line cost): overflow counts the columns past the page
+   width plus 20 for each overflowing line, and line cost counts lines plus
+   penalties in half lines.
+4. **Align trailing comments**, after the layout is fixed.
+5. **Check** that re-lexing the output gives the input's tokens and comments.
+
+The Doc language has the paper's text, line break, concatenation, choice
+and nesting, plus apfmt's extensions: `Flat` (a constraint, not a filter),
+`Cost`, `KeepTogether` (charges for breaking inside an operand, so outer
+structures break first), `Fallback`, `IgnoreOverflow` (for trailing
+comments), and a lazy `EndLine` after line comments, so that a comment at
+the end of a one-line statement does not force the statement apart.
+
+Columns are aligned while the Doc is built: the cells of neighboring rows
+(ports, declarations, named connections, case items, runs of assignments)
+are padded to common widths, so the resolver sees the real line widths.
+
+Constructs the parser does not support are copied as written with only
+their indentation changed, and reported:
+
+```
+warning: rtl/top.sv: line 120: unsupported syntax, kept as written (stopped at `property` on line 121)
+```
+
+`--strict` turns these warnings into errors.
+
+## Status
+
+Experimental. Tested on 817 SystemVerilog/Verilog files (Ibex, picorv32,
+verilog-axi) and 352 VHDL files (neorv32, Open Logic): no file changes its
+tokens, and formatting the output again changes nothing.
+
+Known limitations:
+
+- Preprocessor directives are trivia. Code in every `` `ifdef `` branch is
+  parsed as if it were one stream, which fails (and falls back) when the
+  branches only make sense apart.
+- Macros used in place of syntax, such as `` `uvm_info(...) `` without a
+  semicolon, are supported only where they look like calls or expressions.
+- SystemVerilog assertions, covergroups, constraints, clocking blocks and
+  specify blocks fall back. VHDL `block` statements, PSL and VHDL-2019
+  features fall back.
+
+## Tests
+
+`cargo test` runs the golden cases in `tests/cases` (each `NAME.ext` with an
+optional `NAME.toml`, compared with `NAME.expected.ext`, which must also be
+stable) and CLI tests for config discovery and `--check`. `BLESS=1 cargo
+test --test cases` rewrites the expected files.

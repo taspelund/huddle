@@ -1,55 +1,8 @@
-//! A lossless SystemVerilog lexer. Comments and compiler directives are
+//! Lossless SystemVerilog and VHDL lexers. Comments and compiler directives are
 //! attached to tokens as trivia, so the parser never sees them and the
 //! formatter can put them back where they were.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Ident,
-    Keyword,
-    SysIdent,
-    Macro,
-    Number,
-    Str,
-    Op,
-    Eof,
-}
-
-#[derive(Debug, Clone)]
-pub struct Comment {
-    /// The text, with lines after the first stored with their column
-    /// relative to the first line.
-    pub lines: Vec<(i32, String)>,
-    /// Starts on its own line.
-    pub own_line: bool,
-    /// A blank line comes before it.
-    pub blank_before: bool,
-    /// Code does not follow on its line (always true for line comments
-    /// and directives).
-    pub newline_after: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct Token {
-    pub kind: Kind,
-    pub text: String,
-    /// Byte offsets in the source.
-    pub start: usize,
-    pub end: usize,
-    /// Column of the token in its source line.
-    pub col: u32,
-    pub leading: Vec<Comment>,
-    pub trailing: Vec<Comment>,
-    /// The token starts a source line.
-    pub own_line: bool,
-    /// A blank line comes right before the token (after its comments).
-    pub blank_before: bool,
-}
-
-impl Token {
-    pub fn is(&self, s: &str) -> bool {
-        matches!(self.kind, Kind::Op | Kind::Keyword) && self.text == s
-    }
-}
+pub use crate::token::{Comment, Kind, Token};
 
 const KEYWORDS: &[&str] = &[
     "accept_on", "alias", "always", "always_comb", "always_ff", "always_latch", "and", "assert",
@@ -152,6 +105,34 @@ struct Lexer<'a> {
     sv: bool,
 }
 
+/// VHDL-2008 reserved words.
+const VHDL_KEYWORDS: &[&str] = &[
+    "abs", "access", "after", "alias", "all", "and", "architecture", "array", "assert", "assume",
+    "assume_guarantee", "attribute", "begin", "block", "body", "buffer", "bus", "case",
+    "component", "configuration", "constant", "context", "cover", "default", "disconnect",
+    "downto", "else", "elsif", "end", "entity", "exit", "fairness", "file", "for", "force",
+    "function", "generate", "generic", "group", "guarded", "if", "impure", "in", "inertial",
+    "inout", "is", "label", "library", "linkage", "literal", "loop", "map", "mod", "nand", "new",
+    "next", "nor", "not", "null", "of", "on", "open", "or", "others", "out", "package", "parameter",
+    "port", "postponed", "procedure", "process", "property", "protected", "pure", "range",
+    "record", "register", "reject", "release", "rem", "report", "restrict", "restrict_guarantee",
+    "return", "rol", "ror", "select", "sequence", "severity", "shared", "signal", "sla", "sll",
+    "sra", "srl", "strong", "subtype", "then", "to", "transport", "type", "unaffected", "units",
+    "until", "use", "variable", "view", "vmode", "vprop", "vunit", "wait", "when", "while", "with",
+    "xnor", "xor",
+];
+
+pub fn is_vhdl_keyword(s: &str) -> bool {
+    static SET: std::sync::OnceLock<rustc_hash::FxHashSet<&'static str>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| VHDL_KEYWORDS.iter().copied().collect()).contains(s.to_ascii_lowercase().as_str())
+}
+
+const VHDL_OPS: &[&str] = &[
+    "?/=", "?<=", "?>=", "=>", "<=", ":=", "/=", ">=", "**", "<>", "??", "?=", "?<", "?>", "<<",
+    ">>", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", ":", ";", "<", "=", ">", "|", "[", "]",
+    "?", "@", "^",
+];
+
 fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_'
 }
@@ -217,18 +198,179 @@ impl<'a> Lexer<'a> {
         let c = Comment { lines, own_line, blank_before: self.newlines > 1, newline_after };
         // A comment on the line of the previous token, followed by the end
         // of the line, trails that token.
-        if !own_line && newline_after {
-            if let Some(t) = self.tokens.last_mut() {
-                if self.pending.is_empty() {
+        if !own_line && newline_after
+            && let Some(t) = self.tokens.last_mut()
+                && self.pending.is_empty() {
                     t.trailing.push(c);
                     self.newlines = 0;
                     return;
                 }
-            }
-        }
         self.pending.push(c);
         self.newlines = 0;
         self.at_file_start = false;
+    }
+
+    fn run_vhdl(mut self) -> Result<Vec<Token>, LexError> {
+        let b = self.b;
+        while self.i < b.len() {
+            let c = b[self.i];
+            let start = self.i;
+            match c {
+                b'\n' => {
+                    self.newlines += 1;
+                    self.i += 1;
+                    self.line_start = self.i;
+                }
+                b' ' | b'\t' | b'\r' | 0x0c => self.i += 1,
+                b'-' if self.peek(1) == b'-' => {
+                    while self.i < b.len() && b[self.i] != b'\n' {
+                        self.i += 1;
+                    }
+                    self.push_comment(start, self.i, true);
+                }
+                b'/' if self.peek(1) == b'*' => {
+                    match self.src[self.i + 2..].find("*/") {
+                        Some(p) => self.i += 2 + p + 2,
+                        None => return Err(self.err(start, "unterminated block comment")),
+                    }
+                    self.push_comment(start, self.i, false);
+                }
+                b'"' => {
+                    self.vhdl_string(start)?;
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Str, start, self.i, t);
+                }
+                b'\\' => {
+                    // Extended identifier.
+                    self.i += 1;
+                    loop {
+                        match b.get(self.i) {
+                            None | Some(b'\n') => return Err(self.err(start, "unterminated extended identifier")),
+                            Some(b'\\') if self.peek(1) == b'\\' => self.i += 2,
+                            Some(b'\\') => {
+                                self.i += 1;
+                                break;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Ident, start, self.i, t);
+                }
+                b'\'' if self.char_literal_here() => {
+                    self.i += 3;
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Number, start, self.i, t);
+                }
+                c if c.is_ascii_alphabetic() => {
+                    while self.i < b.len() && (b[self.i].is_ascii_alphanumeric() || b[self.i] == b'_') {
+                        self.i += 1;
+                    }
+                    let word = &self.src[start..self.i];
+                    // Bit string literal: x"FF", ub"0101".
+                    if self.peek(0) == b'"' && is_bit_string_base(word) {
+                        self.vhdl_string(start)?;
+                        let t = self.src[start..self.i].to_string();
+                        self.push_token(Kind::Number, start, self.i, t);
+                        continue;
+                    }
+                    let kind = if is_vhdl_keyword(word) { Kind::Keyword } else { Kind::Ident };
+                    self.push_token(kind, start, self.i, word.to_string());
+                }
+                c if c.is_ascii_digit() => {
+                    let digits = |l: &mut Self| {
+                        while l.i < b.len() && (b[l.i].is_ascii_alphanumeric() || b[l.i] == b'_') {
+                            l.i += 1;
+                        }
+                    };
+                    while self.i < b.len() && (b[self.i].is_ascii_digit() || b[self.i] == b'_') {
+                        self.i += 1;
+                    }
+                    if self.peek(0) == b'#' {
+                        // Based literal: 16#FF#, 2#1.0#e3.
+                        self.i += 1;
+                        while self.i < b.len() && (b[self.i].is_ascii_alphanumeric() || b"_.".contains(&b[self.i])) {
+                            self.i += 1;
+                        }
+                        if self.peek(0) == b'#' {
+                            self.i += 1;
+                        }
+                    } else if self.peek(0) == b'.' && self.peek(1).is_ascii_digit() {
+                        self.i += 1;
+                        while self.i < b.len() && (b[self.i].is_ascii_digit() || b[self.i] == b'_') {
+                            self.i += 1;
+                        }
+                    }
+                    if matches!(self.peek(0), b'e' | b'E')
+                        && (self.peek(1).is_ascii_digit() || (matches!(self.peek(1), b'+' | b'-') && self.peek(2).is_ascii_digit()))
+                    {
+                        self.i += 2;
+                        while self.i < b.len() && b[self.i].is_ascii_digit() {
+                            self.i += 1;
+                        }
+                    }
+                    // Sized bit string: 8x"FF".
+                    if self.peek(0).is_ascii_alphabetic() {
+                        let save = self.i;
+                        digits(&mut self);
+                        if self.peek(0) == b'"' && is_bit_string_base(&self.src[save..self.i]) {
+                            self.vhdl_string(start)?;
+                        } else {
+                            self.i = save;
+                        }
+                    }
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Number, start, self.i, t);
+                }
+                _ => {
+                    let rest = &self.src[self.i..];
+                    match VHDL_OPS.iter().find(|op| rest.starts_with(**op)) {
+                        Some(op) => {
+                            self.i += op.len();
+                            self.push_token(Kind::Op, start, self.i, op.to_string());
+                        }
+                        None => {
+                            let ch = rest.chars().next().unwrap();
+                            return Err(self.err(start, &format!("unexpected character {ch:?}")));
+                        }
+                    }
+                }
+            }
+        }
+        let end = b.len();
+        self.push_token(Kind::Eof, end, end, String::new());
+        for t in &mut self.tokens {
+            t.ci = true;
+        }
+        Ok(self.tokens)
+    }
+
+    /// A string at self.i, with `""` as an escaped quote.
+    fn vhdl_string(&mut self, start: usize) -> Result<(), LexError> {
+        self.i += 1;
+        loop {
+            match self.b.get(self.i) {
+                None | Some(b'\n') => return Err(self.err(start, "unterminated string")),
+                Some(b'"') if self.peek(1) == b'"' => self.i += 2,
+                Some(b'"') => {
+                    self.i += 1;
+                    return Ok(());
+                }
+                _ => self.i += 1,
+            }
+        }
+    }
+
+    /// `'x'` is a character literal unless the tick follows a name, as in
+    /// `clk'event` or `t'('0')`.
+    fn char_literal_here(&self) -> bool {
+        if self.peek(2) != b'\'' {
+            return false;
+        }
+        match self.tokens.last() {
+            Some(t) => !(t.kind == Kind::Ident || t.text == ")" || t.text == "]" || t.text.eq_ignore_ascii_case("all")),
+            None => true,
+        }
     }
 
     fn push_token(&mut self, kind: Kind, start: usize, end: usize, text: String) {
@@ -245,6 +387,7 @@ impl<'a> Lexer<'a> {
             trailing: Vec::new(),
             own_line,
             blank_before,
+            ci: false,
         });
         self.newlines = 0;
         self.at_file_start = false;
@@ -499,6 +642,25 @@ impl<'a> Lexer<'a> {
     }
 }
 
+fn is_bit_string_base(w: &str) -> bool {
+    matches!(w.to_ascii_lowercase().as_str(), "b" | "o" | "x" | "d" | "ub" | "uo" | "ux" | "sb" | "so" | "sx")
+}
+
+pub fn lex_vhdl(src: &str) -> Result<Vec<Token>, LexError> {
+    Lexer {
+        sv: false,
+        src,
+        b: src.as_bytes(),
+        i: 0,
+        line_start: 0,
+        tokens: Vec::new(),
+        pending: Vec::new(),
+        newlines: 0,
+        at_file_start: true,
+    }
+    .run_vhdl()
+}
+
 pub fn lex(src: &str, sv: bool) -> Result<Vec<Token>, LexError> {
     Lexer {
         sv,
@@ -512,25 +674,6 @@ pub fn lex(src: &str, sv: bool) -> Result<Vec<Token>, LexError> {
         at_file_start: true,
     }
     .run()
-}
-
-/// The token and comment stream that formatting must preserve: token texts
-/// and comment texts with white space normalized.
-pub fn fingerprint(tokens: &[Token]) -> Vec<String> {
-    let mut v = Vec::new();
-    let norm = |c: &Comment| {
-        c.lines.iter().map(|(_, l)| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
-    };
-    for t in tokens {
-        for c in &t.leading {
-            v.push(format!("c:{}", norm(c)));
-        }
-        v.push(format!("t:{}", t.text));
-        for c in &t.trailing {
-            v.push(format!("c:{}", norm(c)));
-        }
-    }
-    v
 }
 
 #[cfg(test)]

@@ -1,0 +1,8 @@
+LIBRARY ieee;
+ENTITY e IS
+  PORT (a : IN bit; b : OUT bit);
+END;
+ARCHITECTURE rtl OF e IS
+BEGIN
+  b <= NOT a;
+END ARCHITECTURE;

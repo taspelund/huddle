@@ -2,69 +2,10 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-pub mod lexer;
-
+use crate::build::{Built, Ctx, E, Entry, ListItem, Out, P, PR};
 use crate::config::{Config, ListStyle};
-use crate::doc::{Doc, DocId, SENTINEL};
-use lexer::{Comment, Kind, Token};
-
-pub struct Built {
-    pub doc: Doc,
-    pub items: Vec<DocId>,
-    pub warnings: Vec<String>,
-}
-
-type PR<T> = Result<T, ()>;
-
-/// Cost, in half lines, of breaking inside an operand. Large, so that the
-/// resolver breaks outer structures before inner ones (apfmt's
-/// KeepTogether).
-const KEEP_TOGETHER: i32 = 200;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ctx {
-    /// Module, package and generate items.
-    Module,
-    /// Procedural statements (and block-level declarations).
-    Stmt,
-}
-
-/// A parsed item: a finished doc, or a row of cells that can be aligned
-/// with similar rows next to it. The last cell is never padded.
-enum Out {
-    Doc(DocId),
-    Row(&'static str, Vec<Option<DocId>>),
-}
-
-struct Entry {
-    first: usize,
-    out: Out,
-}
-
-/// An element of a comma-separated list, with its comma in the last cell.
-struct ListItem {
-    first: usize,
-    cells: Vec<Option<DocId>>,
-    /// Cells join without a space unless padded: `.a(x)`.
-    tight: bool,
-}
-
-enum E {
-    /// A primary, with the first character of its text.
-    P(DocId, char),
-    Un(DocId, char, Box<E>),
-    Bin(Box<E>, DocId, u8, Box<E>),
-    Tern(Box<E>, DocId, Box<E>, DocId, Box<E>),
-}
-
-impl E {
-    fn first_char(&self) -> char {
-        match self {
-            E::P(_, c) | E::Un(_, c, _) => *c,
-            E::Bin(l, ..) | E::Tern(l, ..) => l.first_char(),
-        }
-    }
-}
+use crate::doc::{Doc, DocId};
+use crate::token::{Kind, Token};
 
 const DIRECTIONS: &[&str] = &["input", "output", "inout", "ref"];
 const TYPE_KEYWORDS: &[&str] = &[
@@ -83,7 +24,7 @@ const OPENERS: &[&str] = &[
 ];
 
 fn closes(s: &str) -> bool {
-    (s.starts_with("end") && lexer::is_keyword(s)) || matches!(s, "join" | "join_any" | "join_none")
+    (s.starts_with("end") && crate::lexer::is_keyword(s)) || matches!(s, "join" | "join_any" | "join_none")
 }
 
 fn bin_prec(t: &Token) -> Option<u8> {
@@ -111,24 +52,6 @@ const UNARY: &[&str] = &["+", "-", "!", "~", "&", "~&", "|", "~|", "^", "~^", "^
 const ASSIGN_OPS: &[&str] =
     &["=", "<=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="];
 
-struct P<'a> {
-    t: &'a [Token],
-    src: &'a str,
-    pos: usize,
-    d: Doc,
-    cfg: &'a Config,
-    /// The token whose leading comments the caller emits itself.
-    skip: Option<usize>,
-    warnings: Vec<String>,
-    ind: u32,
-    cont: u32,
-    /// The furthest token the parser consumed, to report where an
-    /// unsupported construct stops parsing.
-    furthest: usize,
-    /// Inside `[...]`, where arithmetic is written without spaces.
-    in_index: u32,
-}
-
 pub fn build(src: &str, tokens: &[Token], cfg: &Config) -> Built {
     let mut p = P {
         t: tokens,
@@ -141,6 +64,7 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config) -> Built {
         ind: cfg.indent_width as u32,
         cont: 2 * cfg.indent_width as u32,
         furthest: 0,
+        vhdl: false,
         in_index: 0,
     };
     let items = p.file();
@@ -148,521 +72,9 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config) -> Built {
 }
 
 impl<'a> P<'a> {
-    // --- Tokens ----------------------------------------------------------
-
-    fn cur(&self) -> &'a Token {
-        &self.t[self.pos]
-    }
-    fn nth(&self, k: usize) -> &'a Token {
-        &self.t[(self.pos + k).min(self.t.len() - 1)]
-    }
-    fn at(&self, s: &str) -> bool {
-        self.cur().is(s)
-    }
-    fn at_any(&self, v: &[&str]) -> bool {
-        v.iter().any(|s| self.at(s))
-    }
-    fn at_eof(&self) -> bool {
-        self.cur().kind == Kind::Eof
-    }
-    fn sp(&mut self) -> DocId {
-        self.d.text(" ")
-    }
-
-    fn comment_text(&mut self, c: &Comment) -> DocId {
-        let lines = c.lines.iter().map(|(r, s)| (*r, s.clone().into_boxed_str())).collect();
-        self.d.raw(lines)
-    }
-
-    /// One leading comment: on its own line or inline before the token.
-    fn comment_doc(&mut self, c: &Comment, allow_blank: bool) -> DocId {
-        let text = self.comment_text(c);
-        let mut v = Vec::new();
-        if c.own_line {
-            v.push(if allow_blank && c.blank_before && self.cfg.blank_lines_upper_bound > 0 {
-                self.d.blank()
-            } else {
-                self.d.brk()
-            });
-        }
-        v.push(text);
-        v.push(if c.newline_after { self.d.hard() } else { self.sp() });
-        self.d.cat(v)
-    }
-
-    fn lead_doc(&mut self, i: usize, allow_blank: bool) -> DocId {
-        let t = &self.t[i];
-        let v: Vec<DocId> = t.leading.iter().map(|c| self.comment_doc(c, allow_blank)).collect();
-        self.d.cat(v)
-    }
-
-    fn trail_doc(&mut self, i: usize) -> DocId {
-        let t = &self.t[i];
-        let mut v = Vec::new();
-        for (k, c) in t.trailing.iter().enumerate() {
-            let pad = if k == 0 { self.cfg.trailing_comment_spaces.max(1) } else { 1 };
-            let mut lines: Vec<(i32, Box<str>)> =
-                c.lines.iter().map(|(r, s)| (*r, s.clone().into_boxed_str())).collect();
-            lines[0].1 = format!("{SENTINEL}{}{}", " ".repeat(pad), lines[0].1).into();
-            let text = self.d.raw(lines);
-            v.push(self.d.ignore_overflow(text));
-        }
-        if !v.is_empty() {
-            v.push(self.d.end_line());
-        }
-        self.d.cat(v)
-    }
-
-    /// The doc of token i with its comments.
-    fn tok_doc(&mut self, i: usize, with_leading: bool) -> DocId {
-        let t = &self.t[i];
-        let mut v = Vec::new();
-        if with_leading && self.skip != Some(i) && !t.leading.is_empty() {
-            v.push(self.lead_doc(i, false));
-        }
-        v.push(if t.text.contains('\n') { self.d.verbatim(&t.text) } else { self.d.text(t.text.as_str()) });
-        if !t.trailing.is_empty() {
-            v.push(self.trail_doc(i));
-        }
-        self.d.cat(v)
-    }
-
-    /// Starts a list item or block entry whose leading comments the caller
-    /// emits.
-    fn begin_item(&mut self) -> usize {
-        self.skip = Some(self.pos);
-        self.pos
-    }
-
-    fn bump(&mut self) -> DocId {
-        let i = self.pos;
-        if self.cur().kind != Kind::Eof {
-            self.pos += 1;
-        }
-        self.furthest = self.furthest.max(i);
-        self.tok_doc(i, true)
-    }
-
-    fn eat(&mut self, s: &str) -> Option<DocId> {
-        if self.at(s) { Some(self.bump()) } else { None }
-    }
-
-    fn expect(&mut self, s: &str) -> PR<DocId> {
-        self.eat(s).ok_or(())
-    }
-
-    fn ident(&mut self) -> PR<DocId> {
-        if self.cur().kind == Kind::Ident || self.cur().kind == Kind::Macro { Ok(self.bump()) } else { Err(()) }
-    }
-
-    /// Comments before a closing token, placed at the inner indentation,
-    /// and then the token itself.
-    fn close_parts(&mut self, i: usize) -> (DocId, DocId) {
-        let t = &self.t[i];
-        let mut v = Vec::new();
-        for c in &t.leading {
-            let text = self.comment_text(c);
-            if c.own_line {
-                v.push(if c.blank_before { self.d.blank() } else { self.d.brk() });
-            } else {
-                v.push(self.d.text(" "));
-            }
-            v.push(text);
-            if c.newline_after {
-                v.push(self.d.hard());
-            }
-        }
-        let inner = self.d.cat(v);
-        let saved = self.skip.replace(i);
-        let tok = self.tok_doc(i, true);
-        self.skip = saved;
-        (inner, tok)
-    }
-
-    fn expect_close(&mut self, s: &str) -> PR<(DocId, DocId)> {
-        if !self.at(s) {
-            return Err(());
-        }
-        let i = self.pos;
-        self.pos += 1;
-        Ok(self.close_parts(i))
-    }
-
-    // --- Layout helpers --------------------------------------------------
-
-    fn join_row(&mut self, cells: &[Option<DocId>]) -> DocId {
-        self.join_cells(cells, false)
-    }
-
-    fn join_cells(&mut self, cells: &[Option<DocId>], tight: bool) -> DocId {
-        let mut v = Vec::new();
-        for c in cells.iter().flatten() {
-            if !v.is_empty() && !tight {
-                v.push(self.sp());
-            }
-            v.push(*c);
-        }
-        self.d.cat(v)
-    }
-
-    /// Pads the cells of rows into columns.
-    fn align_rows(&mut self, rows: &[Vec<Option<DocId>>], tight: bool) -> Vec<DocId> {
-        if !self.cfg.align || rows.len() < 2 {
-            return rows.iter().map(|r| self.join_cells(r, tight)).collect();
-        }
-        let widths: Vec<Option<Vec<u32>>> = rows
-            .iter()
-            .map(|r| {
-                r[..r.len().saturating_sub(1)]
-                    .iter()
-                    .map(|c| match c {
-                        None => Some(0),
-                        Some(c) => self.d.flat_width(*c),
-                    })
-                    .collect()
-            })
-            .collect();
-        let ncol = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-        let mut colw = vec![0u32; ncol];
-        let mut present = vec![false; ncol];
-        for (r, w) in rows.iter().zip(&widths) {
-            if let Some(w) = w {
-                for j in 0..w.len() {
-                    colw[j] = colw[j].max(w[j]);
-                    present[j] |= r[j].is_some();
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for (r, w) in rows.iter().zip(&widths) {
-            let Some(w) = w else {
-                out.push(self.join_cells(r, tight));
-                continue;
-            };
-            let mut v = Vec::new();
-            for j in 0..w.len() {
-                if !present[j] {
-                    continue;
-                }
-                if let Some(c) = r[j] {
-                    v.push(c);
-                }
-                v.push(self.d.spaces((colw[j] - w[j] + 1) as usize));
-            }
-            if let Some(Some(last)) = r.last() {
-                v.push(*last);
-            }
-            out.push(self.d.cat(v));
-        }
-        out
-    }
-
-    fn breaks_run(&self, first: usize) -> bool {
-        let t = &self.t[first];
-        t.leading.first().map_or(t.blank_before, |c| c.blank_before)
-    }
-
-    /// Aligns runs of rows of the same kind not separated by blank lines
-    /// (or, in lists, the whole list).
-    fn finish_entries(&mut self, entries: &[Entry]) -> Vec<DocId> {
-        self.finish_entries_in(entries, true)
-    }
-
-    fn finish_entries_in(&mut self, entries: &[Entry], blank_breaks_run: bool) -> Vec<DocId> {
-        let mut docs = vec![0; entries.len()];
-        let mut i = 0;
-        while i < entries.len() {
-            match &entries[i].out {
-                Out::Doc(d) => {
-                    docs[i] = *d;
-                    i += 1;
-                }
-                Out::Row(kind, _) => {
-                    let mut j = i + 1;
-                    while j < entries.len()
-                        && matches!(&entries[j].out, Out::Row(k, _) if k == kind)
-                        && !(blank_breaks_run && self.breaks_run(entries[j].first))
-                    {
-                        j += 1;
-                    }
-                    let rows: Vec<Vec<Option<DocId>>> = entries[i..j]
-                        .iter()
-                        .map(|e| match &e.out {
-                            Out::Row(_, cells) => cells.clone(),
-                            Out::Doc(_) => unreachable!(),
-                        })
-                        .collect();
-                    for (k, d) in self.align_rows(&rows, *kind == "conn").into_iter().enumerate() {
-                        docs[i + k] = d;
-                    }
-                    i = j;
-                }
-            }
-        }
-        docs
-    }
-
-    /// Joins block entries, each on its own line, keeping blank lines and
-    /// the comments in front of each entry.
-    fn assemble(&mut self, entries: &[Entry], top: bool) -> DocId {
-        let docs = self.finish_entries(entries);
-        let mut v = Vec::new();
-        for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
-            let t = &self.t[e.first];
-            let blank = n > 0 && self.breaks_run(e.first) && self.cfg.blank_lines_upper_bound > 0;
-            v.push(if blank { self.d.blank() } else { self.d.brk() });
-            for (k, c) in t.leading.iter().enumerate() {
-                let text = self.comment_text(c);
-                if k > 0 {
-                    let b = c.blank_before && self.cfg.blank_lines_upper_bound > 0;
-                    v.push(if b { self.d.blank() } else { self.d.brk() });
-                }
-                v.push(text);
-                v.push(if c.newline_after { self.d.hard() } else { self.sp() });
-            }
-            if !t.leading.is_empty() && t.blank_before && self.cfg.blank_lines_upper_bound > 0 {
-                v.push(self.d.blank());
-            }
-            v.push(d);
-        }
-        let _ = top;
-        self.d.cat(v)
-    }
-
-    fn nest_block(&mut self, inner: DocId) -> DocId {
-        self.d.nest(self.ind, inner)
-    }
-
-    /// The body of a module, interface or package: unlike `begin` blocks,
-    /// it keeps a blank line after the header and before the end keyword.
-    fn unit_body(&mut self, entries: &[Entry], end_kw: &str) -> PR<(DocId, DocId)> {
-        let keep = self.cfg.blank_lines_upper_bound > 0;
-        let mut v = Vec::new();
-        if keep && entries.first().is_some_and(|e| self.breaks_run(e.first)) {
-            v.push(self.d.blank());
-        }
-        v.push(self.assemble(entries, false));
-        let end_tok = &self.t[self.pos];
-        let blank_end = keep && !entries.is_empty() && end_tok.leading.is_empty() && end_tok.blank_before;
-        let (inner, end) = self.expect_close(end_kw)?;
-        v.push(inner);
-        if blank_end {
-            v.push(self.d.blank());
-        }
-        let inner = self.d.cat(v);
-        Ok((self.nest_block(inner), end))
-    }
-
-    /// A comma-separated list between an opening token (already in `open`)
-    /// and the closing token `close`.
-    fn list(&mut self, open: DocId, items: Vec<ListItem>, close: &str, style: ListStyle, together: bool) -> PR<DocId> {
-        let (close_inner, close_tok) = self.expect_close(close)?;
-        if items.is_empty() {
-            return Ok(self.d.cat(vec![open, close_inner, close_tok]));
-        }
-        let saved = self.skip;
-        let mut flat_items = Vec::new();
-        let leads: Vec<DocId> = items
-            .iter()
-            .map(|it| {
-                self.skip = None;
-                self.lead_doc(it.first, true)
-            })
-            .collect();
-        self.skip = saved;
-        for (it, lead) in items.iter().zip(&leads) {
-            let row = self.join_cells(&it.cells, it.tight);
-            flat_items.push(self.d.cat(vec![*lead, row]));
-        }
-        // Vertical layout, aligned in runs separated by blank lines.
-        let entries: Vec<Entry> =
-            {
-                let kind = if items.iter().any(|it| it.tight) { "conn" } else { "item" };
-                items.iter().map(|it| Entry { first: it.first, out: Out::Row(kind, it.cells.clone()) }).collect()
-            };
-        let aligned = self.finish_entries_in(&entries, false);
-        let mut vert = Vec::new();
-        for (n, ((it, lead), row)) in items.iter().zip(&leads).zip(aligned).enumerate() {
-            let blank = n > 0 && self.breaks_run(it.first) && self.cfg.blank_lines_upper_bound > 0;
-            vert.push(if blank { self.d.blank() } else { self.d.brk() });
-            vert.push(*lead);
-            vert.push(row);
-        }
-        vert.push(close_inner);
-        let vert_inner = self.d.cat(vert);
-        let nested = self.nest_block(vert_inner);
-        let b = self.d.brk();
-        let vertical = self.d.cat(vec![open, nested, b, close_tok]);
-        if style == ListStyle::Vertical {
-            return Ok(vertical);
-        }
-        let mut joined = Vec::new();
-        for (k, it) in flat_items.iter().enumerate() {
-            if k > 0 {
-                joined.push(self.sp());
-            }
-            joined.push(*it);
-        }
-        let joined = self.d.cat(joined);
-        let flat_inner = self.d.cat(vec![open, joined, close_inner, close_tok]);
-        let flat = self.d.flat(flat_inner);
-        let mut res = vertical;
-        if together && items.len() > 1 {
-            let b1 = self.d.brk();
-            let fj = self.d.flat(joined);
-            let inner = self.d.cat(vec![b1, fj, close_inner]);
-            let nested = self.nest_block(inner);
-            let b2 = self.d.brk();
-            let tog = self.d.cat(vec![open, nested, b2, close_tok]);
-            res = self.d.alt(tog, res);
-        }
-        Ok(self.d.alt(flat, res))
-    }
-
-    // --- File and fallback ------------------------------------------------
-
-    fn file(&mut self) -> Vec<DocId> {
-        let mut items = Vec::new();
-        let mut entries = Vec::new();
-        while !self.at_eof() {
-            let e = self.entry(Ctx::Module);
-            entries.push(e);
-        }
-        // Top-level items are resolved one by one, so each carries its own
-        // separator and comments.
-        let docs = self.finish_entries(&entries);
-        for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
-            let one = [Entry { first: e.first, out: Out::Doc(d) }];
-            let doc = self.assemble(&one, true);
-            let blank = n > 0 && self.breaks_run(e.first) && self.cfg.blank_lines_upper_bound > 0;
-            let item = if blank {
-                let b = self.d.blank();
-                self.d.cat(vec![b, doc])
-            } else {
-                doc
-            };
-            items.push(item);
-        }
-        let eof = self.pos;
-        if !self.t[eof].leading.is_empty() {
-            let (inner, _) = self.close_parts(eof);
-            items.push(inner);
-        }
-        items
-    }
-
-    /// Parses one block entry; the entry's first-token comments are left
-    /// to `assemble`.
-    fn entry(&mut self, ctx: Ctx) -> Entry {
-        let first = self.begin_item();
-        self.skip = Some(first);
-        let out = self.item(ctx);
-        Entry { first, out }
-    }
-
-    fn item(&mut self, ctx: Ctx) -> Out {
-        let start = self.pos;
-        let skip = self.skip;
-        let furthest = std::mem::replace(&mut self.furthest, start);
-        let out = match self.try_item(ctx) {
-            Ok(o) if self.pos > start => o,
-            _ => {
-                let stop = self.furthest;
-                self.pos = start;
-                self.skip = skip;
-                Out::Doc(self.fallback(stop))
-            }
-        };
-        self.furthest = self.furthest.max(furthest);
-        out
-    }
-
-    fn line_of(&self, offset: usize) -> usize {
-        self.src[..offset].matches('\n').count() + 1
-    }
-
-    /// Copies an unsupported construct as written, adjusting only its
-    /// indentation, up to the end of the statement or block.
-    fn fallback(&mut self, stop: usize) -> DocId {
-        let start = self.pos;
-        let mut depth = 0i32;
-        let mut blocks = 0i32;
-        let opened = self.cur().is_keyword_opener(self.t, start);
-        loop {
-            let t = self.cur();
-            if t.kind == Kind::Eof {
-                break;
-            }
-            if t.kind == Kind::Keyword && closes(&t.text) {
-                if blocks == 0 {
-                    if self.pos == start {
-                        self.pos += 1;
-                    }
-                    break;
-                }
-                blocks -= 1;
-                self.pos += 1;
-                if blocks == 0 && opened && depth == 0 {
-                    // `end : label`
-                    if self.at(":") && self.nth(1).kind == Kind::Ident {
-                        self.pos += 2;
-                    }
-                    break;
-                }
-                continue;
-            }
-            if t.kind == Kind::Keyword && t.is_keyword_opener(self.t, self.pos) {
-                blocks += 1;
-            }
-            match t.text.as_str() {
-                "(" | "[" | "{" | "'{" if t.kind == Kind::Op => depth += 1,
-                ")" | "]" | "}" if t.kind == Kind::Op => depth -= 1,
-                _ => {}
-            }
-            self.pos += 1;
-            if t.is(";") && depth <= 0 && blocks == 0 {
-                break;
-            }
-            if t.is("}") && depth == 0 && blocks == 0 && self.cur().kind != Kind::Op {
-                break;
-            }
-        }
-        let end = self.pos.max(start + 1).min(self.t.len() - 1);
-        self.pos = end;
-        let (first, last) = (&self.t[start], &self.t[end - 1]);
-        let near = &self.t[(stop + 1).min(self.t.len() - 1)];
-        self.warnings.push(format!(
-            "line {}: unsupported syntax, kept as written (stopped at `{}` on line {})",
-            self.line_of(first.start),
-            near.text.trim(),
-            self.line_of(near.start)
-        ));
-        let lead = if self.skip == Some(start) { self.d.nil() } else { self.lead_doc(start, false) };
-        let text = &self.src[first.start..last.end];
-        let base = first.col as i32;
-        let lines: Vec<(i32, Box<str>)> = text
-            .split('\n')
-            .enumerate()
-            .map(|(n, l)| {
-                let l = l.trim_end();
-                if n == 0 {
-                    (0, l.into())
-                } else {
-                    let ind = l.chars().take_while(|c| c.is_whitespace()).count() as i32;
-                    let t = l.trim_start();
-                    (if t.is_empty() { 0 } else { ind - base }, t.into())
-                }
-            })
-            .collect();
-        let multiline_token = self.t[start..end].iter().any(|t| t.text.contains('\n'));
-        let raw = if multiline_token { self.d.verbatim(text) } else { self.d.raw(lines) };
-        let trail = self.trail_doc(end - 1);
-        self.d.cat(vec![lead, raw, trail])
-    }
-
     // --- Items and statements ---------------------------------------------
 
-    fn try_item(&mut self, ctx: Ctx) -> PR<Out> {
+    pub(crate) fn sv_item(&mut self, ctx: Ctx) -> PR<Out> {
         let t = self.cur();
         if t.kind == Kind::Keyword {
             match t.text.as_str() {
@@ -855,7 +267,7 @@ impl<'a> P<'a> {
     }
 
     /// Parses statements or items until one of the end keywords.
-    fn entries_until(&mut self, ctx: Ctx, ends: &[&str]) -> Vec<Entry> {
+    pub(crate) fn entries_until(&mut self, ctx: Ctx, ends: &[&str]) -> Vec<Entry> {
         let mut v = Vec::new();
         while !self.at_eof() && !self.at_any(ends) {
             v.push(self.entry(ctx));
@@ -1030,6 +442,8 @@ impl<'a> P<'a> {
             return Ok(Out::Doc(self.d.cat(vec![label, s, b])));
         }
         let stmt = match self.item(ctx) {
+            // `x: a = b;` aligns at the label and at `=`.
+            Out::Row("assign", cells) => return Ok(Out::Row("case", vec![Some(label), cells[0], cells[1]])),
             Out::Doc(d) => d,
             Out::Row(_, cells) => self.join_row(&cells),
         };
@@ -2083,85 +1497,6 @@ impl<'a> P<'a> {
         self.list(open, items, "}", ListStyle::Auto, true)
     }
 
-    /// The doc of an operand, which costs extra when broken.
-    fn operand(&mut self, e: E) -> DocId {
-        let d = self.edoc(e);
-        self.d.keep_together(KEEP_TOGETHER, d)
-    }
-
-    /// Builds the doc of an expression. Chains of operators of one
-    /// precedence wrap before an operator, filling lines.
-    fn edoc(&mut self, e: E) -> DocId {
-        match e {
-            E::P(d, _) => d,
-            E::Un(op, c, inner) => {
-                let space = matches!(c, '+' | '-' | '&' | '|' | '^' | '~') && inner.first_char() == c;
-                let inner = self.edoc(*inner);
-                if space {
-                    let s = self.sp();
-                    self.d.cat(vec![op, s, inner])
-                } else {
-                    self.d.cat(vec![op, inner])
-                }
-            }
-            E::Bin(..) => {
-                let mut ops = Vec::new();
-                let mut cur = e;
-                let prec = match &cur {
-                    E::Bin(_, _, p, _) => *p,
-                    _ => unreachable!(),
-                };
-                loop {
-                    match cur {
-                        E::Bin(l, op, p, r) if p == prec => {
-                            ops.push((op, *r));
-                            cur = *l;
-                        }
-                        other => {
-                            cur = other;
-                            break;
-                        }
-                    }
-                }
-                ops.reverse();
-                let first = self.operand(cur);
-                if self.in_index > 0 && prec >= 11 {
-                    let mut v = vec![first];
-                    for (op, r) in ops {
-                        v.push(op);
-                        v.push(self.edoc(r));
-                    }
-                    return self.d.cat(v);
-                }
-                let mut rest = Vec::new();
-                for (op, r) in ops {
-                    let s = self.sp();
-                    let b = self.d.brk();
-                    rest.push(self.d.alt(s, b));
-                    rest.push(op);
-                    rest.push(self.sp());
-                    rest.push(self.operand(r));
-                }
-                let rest = self.d.cat(rest);
-                let rest = self.d.nest(self.cont, rest);
-                self.d.cat(vec![first, rest])
-            }
-            E::Tern(c, q, a, colon, b) => {
-                // Either on one line, or `?` and `:` each start a line.
-                let c = self.operand(*c);
-                let a = self.operand(*a);
-                let b = self.operand(*b);
-                let (s1, s2, sa, sb) = (self.sp(), self.sp(), self.sp(), self.sp());
-                let flat = self.d.cat(vec![s1, q, sa, a, s2, colon, sb, b]);
-                let flat = self.d.flat(flat);
-                let (b1, b2) = (self.d.brk(), self.d.brk());
-                let broken = self.d.cat(vec![b1, q, sa, a, b2, colon, sb, b]);
-                let broken = self.d.nest(self.cont, broken);
-                let rest = self.d.alt(flat, broken);
-                self.d.cat(vec![c, rest])
-            }
-        }
-    }
 }
 
 trait Opener {
@@ -2191,4 +1526,13 @@ impl Opener for Token {
             _ => true,
         }
     }
+}
+
+
+pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
+    toks[i].is_keyword_opener(toks, i)
+}
+
+pub(crate) fn closes_block(toks: &[Token], i: usize) -> bool {
+    toks[i].kind == Kind::Keyword && closes(&toks[i].text)
 }

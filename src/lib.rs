@@ -7,7 +7,10 @@
 
 pub mod config;
 pub mod doc;
+pub mod lexer;
+pub mod build;
 pub mod sv;
+pub mod token;
 pub mod vhdl;
 
 use config::Config;
@@ -75,11 +78,11 @@ fn line_of(src: &str, offset: usize) -> usize {
 }
 
 fn format_sv(src: &str, cfg: &Config, sv_keywords: bool) -> Result<Formatted, Error> {
-    let tokens = sv::lexer::lex(src, sv_keywords).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
+    let tokens = lexer::lex(src, sv_keywords).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
     let built = sv::build(src, &tokens, cfg);
     let text = finish(&built.doc, &built.items, cfg);
-    let out_tokens = sv::lexer::lex(&text, sv_keywords).map_err(|e| Error::Changed { detail: e.msg })?;
-    check_same(&sv::lexer::fingerprint(&tokens), &sv::lexer::fingerprint(&out_tokens))?;
+    let out_tokens = lexer::lex(&text, sv_keywords).map_err(|e| Error::Changed { detail: e.msg })?;
+    check_same(&token::fingerprint(&tokens), &token::fingerprint(&out_tokens))?;
     Ok(Formatted { text, warnings: built.warnings })
 }
 

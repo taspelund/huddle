@@ -296,11 +296,10 @@ impl<'a> Resolver<'a> {
             node,
             Node::Concat(_) | Node::Alt(..) | Node::Fallback(..) | Node::Nest(..) | Node::Flat(_)
         );
-        if cacheable {
-            if let Some(f) = self.memo.get(&(id, ctx)) {
+        if cacheable
+            && let Some(f) = self.memo.get(&(id, ctx)) {
                 return f.clone();
             }
-        }
         let doc = self.doc;
         let res: Vec<Lay> = match &doc.nodes[id as usize] {
             Node::Text(t) if ctx.st != St::Mid && &**t == " " => {
