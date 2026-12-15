@@ -1,0 +1,680 @@
+//! The Doc language and its resolver, after "A Pretty Expressive Printer"
+//! (Porncharoenwase, Pombrio, Torlak, 2023).
+//!
+//! A Doc is a DAG that describes a set of layouts. The language front ends
+//! say which layouts exist; the resolver picks the cheapest one by keeping,
+//! for every node and start position, only the Pareto frontier of layouts
+//! over (cost, column where the last line ends).
+
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
+
+pub type DocId = u32;
+
+/// Marks where a trailing comment starts, so a pass after layout can align
+/// trailing comments into one column. It has no width.
+pub const SENTINEL: char = '\u{1}';
+
+/// Cost of a forced line break inside a `Flat` node, in half lines. Large
+/// enough that any layout without one wins.
+const FORCED_IN_FLAT: i32 = 2000;
+/// Badness added for each line that overflows, on top of the overflow.
+const OVERFLOW_LINE_PENALTY: u32 = 20;
+/// Bound on the frontier size, so pathological input stays fast.
+const MAX_FRONTIER: usize = 64;
+
+pub enum Node {
+    /// Text without line breaks.
+    Text(Box<str>),
+    /// Multi-line text, such as a block comment or code copied as written.
+    /// The first line starts at the current column; each later line keeps
+    /// its column relative to the first line (the i32 offset).
+    Raw(Vec<(i32, Box<str>)>),
+    /// Multi-line text whose later lines are printed exactly as given, such
+    /// as a string literal continued with `\`.
+    Verbatim(Vec<Box<str>>),
+    /// A line break, unless the line is still empty. `forced` breaks are
+    /// allowed inside `Flat` (at a large cost): they end line comments.
+    Break { forced: bool },
+    /// An empty line.
+    Blank,
+    /// The end of a line comment: the next text must start a new line, but
+    /// the line break is only taken (and paid for) if text follows.
+    EndLine,
+    Concat(Vec<DocId>),
+    /// A choice between two layouts.
+    Alt(DocId, DocId),
+    /// Indents the lines that start inside it.
+    Nest(u32, DocId),
+    /// No optional line breaks inside.
+    Flat(DocId),
+    /// Adds a cost (in half lines) to every layout.
+    Cost(i32, DocId),
+    /// Adds a cost (in half lines) to the layouts that span several lines.
+    KeepTogether(i32, DocId),
+    /// The layouts of the first doc if one of them fits the page width,
+    /// otherwise those of the second.
+    Fallback(DocId, DocId),
+    /// Overflow inside does not count, as for a long trailing comment.
+    IgnoreOverflow(DocId),
+}
+
+#[derive(Default)]
+pub struct Doc {
+    nodes: Vec<Node>,
+    widths: Vec<u32>,
+}
+
+fn text_width(s: &str) -> u32 {
+    s.chars().filter(|&c| c != SENTINEL).count() as u32
+}
+
+impl Doc {
+    fn push(&mut self, n: Node) -> DocId {
+        let w = match &n {
+            Node::Text(s) => text_width(s),
+            _ => 0,
+        };
+        self.nodes.push(n);
+        self.widths.push(w);
+        (self.nodes.len() - 1) as DocId
+    }
+
+    pub fn text(&mut self, s: impl Into<Box<str>>) -> DocId {
+        self.push(Node::Text(s.into()))
+    }
+    pub fn nil(&mut self) -> DocId {
+        self.push(Node::Concat(Vec::new()))
+    }
+    pub fn spaces(&mut self, n: usize) -> DocId {
+        if n == 0 { self.nil() } else { self.text(" ".repeat(n)) }
+    }
+    pub fn raw(&mut self, lines: Vec<(i32, Box<str>)>) -> DocId {
+        if lines.len() == 1 {
+            let (_, s) = lines.into_iter().next().unwrap();
+            return self.text(s);
+        }
+        self.push(Node::Raw(lines))
+    }
+    pub fn verbatim(&mut self, s: &str) -> DocId {
+        self.push(Node::Verbatim(s.split('\n').map(Into::into).collect()))
+    }
+    pub fn brk(&mut self) -> DocId {
+        self.push(Node::Break { forced: false })
+    }
+    pub fn hard(&mut self) -> DocId {
+        self.push(Node::Break { forced: true })
+    }
+    pub fn end_line(&mut self) -> DocId {
+        self.push(Node::EndLine)
+    }
+    pub fn blank(&mut self) -> DocId {
+        self.push(Node::Blank)
+    }
+    pub fn cat(&mut self, v: Vec<DocId>) -> DocId {
+        if v.len() == 1 {
+            return v[0];
+        }
+        self.push(Node::Concat(v))
+    }
+    pub fn alt(&mut self, a: DocId, b: DocId) -> DocId {
+        self.push(Node::Alt(a, b))
+    }
+    pub fn nest(&mut self, n: u32, d: DocId) -> DocId {
+        self.push(Node::Nest(n, d))
+    }
+    pub fn flat(&mut self, d: DocId) -> DocId {
+        self.push(Node::Flat(d))
+    }
+    pub fn cost(&mut self, c: i32, d: DocId) -> DocId {
+        self.push(Node::Cost(c, d))
+    }
+    pub fn keep_together(&mut self, c: i32, d: DocId) -> DocId {
+        self.push(Node::KeepTogether(c, d))
+    }
+    pub fn fallback(&mut self, a: DocId, b: DocId) -> DocId {
+        self.push(Node::Fallback(a, b))
+    }
+    pub fn ignore_overflow(&mut self, d: DocId) -> DocId {
+        self.push(Node::IgnoreOverflow(d))
+    }
+
+    /// The width of the narrowest single-line layout, or None if there is
+    /// none. Used to align columns before resolving.
+    pub fn flat_width(&self, id: DocId) -> Option<u32> {
+        match &self.nodes[id as usize] {
+            Node::Text(_) => Some(self.widths[id as usize]),
+            Node::Raw(_) | Node::Verbatim(_) | Node::Break { forced: true } | Node::Blank => None,
+            // An optional break in a flat layout is either impossible or
+            // empty (at the start of a line, which cells never are).
+            Node::Break { forced: false } => None,
+            Node::EndLine => Some(0),
+            Node::Concat(v) => v.iter().map(|&c| self.flat_width(c)).sum(),
+            Node::Alt(a, b) | Node::Fallback(a, b) => {
+                match (self.flat_width(*a), self.flat_width(*b)) {
+                    (Some(x), Some(y)) => Some(x.min(y)),
+                    (x, y) => x.or(y),
+                }
+            }
+            Node::Nest(_, d)
+            | Node::Flat(d)
+            | Node::Cost(_, d)
+            | Node::KeepTogether(_, d)
+            | Node::IgnoreOverflow(d) => self.flat_width(*d),
+        }
+    }
+
+    /// True if the doc contains a forced line break or multi-line text in
+    /// every layout, i.e. it can never be on one line.
+    pub fn is_multiline(&self, id: DocId) -> bool {
+        self.flat_width(id).is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resolver
+
+/// Where the current line stands.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+enum St {
+    /// Text was printed on this line.
+    Mid,
+    /// Nothing was printed on this line yet.
+    Bol,
+    /// A line comment ended; the next text needs a new line.
+    Due,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Ctx {
+    col: u32,
+    indent: u32,
+    flat: bool,
+    st: St,
+    ignore: bool,
+}
+
+enum R {
+    Nil,
+    Text(DocId),
+    Raw(DocId, u32),
+    Verbatim(DocId),
+    Nl(u32),
+    Indent(u32),
+    Cat(Rc<R>, Rc<R>),
+}
+
+#[derive(Clone)]
+struct Lay {
+    bad: u32,
+    /// Line cost in half lines: 2 per line plus penalties.
+    pen: i32,
+    lines: u32,
+    col: u32,
+    st: St,
+    r: Rc<R>,
+}
+
+impl Lay {
+    fn key(&self) -> (u32, i32) {
+        (self.bad, self.pen)
+    }
+
+    /// This layout followed by `next`.
+    fn then(self, next: Lay) -> Lay {
+        Lay {
+            bad: self.bad + next.bad,
+            pen: self.pen + next.pen,
+            lines: self.lines + next.lines,
+            col: next.col,
+            st: next.st,
+            r: Rc::new(R::Cat(self.r, next.r)),
+        }
+    }
+}
+
+type Frontier = Rc<Vec<Lay>>;
+
+pub struct Resolver<'a> {
+    doc: &'a Doc,
+    width: u32,
+    memo: FxHashMap<(DocId, Ctx), Frontier>,
+}
+
+fn prune(mut v: Vec<Lay>) -> Vec<Lay> {
+    if v.len() <= 1 {
+        return v;
+    }
+    v.sort_by(|a, b| {
+        (a.st, a.col, a.bad, a.pen).cmp(&(b.st, b.col, b.bad, b.pen))
+    });
+    let mut out: Vec<Lay> = Vec::with_capacity(v.len().min(8));
+    let mut best: Option<(St, (u32, i32))> = None;
+    for l in v {
+        let keep = match best {
+            Some((st, k)) if st == l.st => l.key() < k,
+            _ => true,
+        };
+        if keep {
+            best = Some((l.st, l.key()));
+            out.push(l);
+        }
+    }
+    if out.len() > MAX_FRONTIER {
+        out.sort_by_key(|l| l.key());
+        out.truncate(MAX_FRONTIER);
+    }
+    out
+}
+
+impl<'a> Resolver<'a> {
+    pub fn new(doc: &'a Doc, width: u32) -> Self {
+        Resolver { doc, width, memo: FxHashMap::default() }
+    }
+
+    fn overflow(&self, ctx: Ctx, start: u32, end: u32) -> u32 {
+        if ctx.ignore || end <= self.width {
+            return 0;
+        }
+        let over = end - start.max(self.width);
+        over + if start <= self.width { OVERFLOW_LINE_PENALTY } else { 0 }
+    }
+
+    /// The line break owed after a line comment, taken before text.
+    fn due_newline(&self, ctx: Ctx) -> (Option<Lay>, Ctx) {
+        if ctx.st != St::Due {
+            return (None, ctx);
+        }
+        let pen = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+        let l = Lay { bad: 0, pen, lines: 1, col: ctx.indent, st: St::Bol, r: Rc::new(R::Nl(ctx.indent)) };
+        (Some(l), Ctx { col: ctx.indent, st: St::Bol, ..ctx })
+    }
+
+    fn eval(&mut self, id: DocId, ctx: Ctx) -> Frontier {
+        let node = &self.doc.nodes[id as usize];
+        let cacheable = matches!(
+            node,
+            Node::Concat(_) | Node::Alt(..) | Node::Fallback(..) | Node::Nest(..) | Node::Flat(_)
+        );
+        if cacheable {
+            if let Some(f) = self.memo.get(&(id, ctx)) {
+                return f.clone();
+            }
+        }
+        let doc = self.doc;
+        let res: Vec<Lay> = match &doc.nodes[id as usize] {
+            Node::Text(t) if ctx.st != St::Mid && &**t == " " => {
+                // A separating space at the start of a line (or after a line
+                // comment) is not printed. Wider runs of spaces are
+                // alignment padding and stay.
+                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st: ctx.st, r: Rc::new(R::Nil) }]
+            }
+            Node::Text(_) => {
+                let w = doc.widths[id as usize];
+                let (pre, ctx) = self.due_newline(ctx);
+                let end = ctx.col + w;
+                let mut l = Lay {
+                    bad: self.overflow(ctx, ctx.col, end),
+                    pen: 0,
+                    lines: 0,
+                    col: end,
+                    st: if w == 0 { ctx.st } else { St::Mid },
+                    r: Rc::new(R::Text(id)),
+                };
+                if let Some(p) = pre {
+                    l = p.then(l);
+                }
+                vec![l]
+            }
+            Node::Raw(lines) => {
+                let (pre, ctx) = self.due_newline(ctx);
+                let mut bad = 0;
+                let mut end = ctx.col;
+                for (i, (rel, s)) in lines.iter().enumerate() {
+                    let start = if i == 0 { ctx.col } else { (ctx.col as i32 + rel).max(0) as u32 };
+                    end = start + text_width(s);
+                    bad += self.overflow(ctx, if i == 0 { start } else { 0 }, end);
+                }
+                let n = lines.len() as u32 - 1;
+                let mut pen = 2 * n as i32;
+                if ctx.flat {
+                    pen += FORCED_IN_FLAT;
+                }
+                let l = Lay { bad, pen, lines: n, col: end, st: St::Mid, r: Rc::new(R::Raw(id, ctx.col)) };
+                vec![match pre {
+                    Some(p) => p.then(l),
+                    None => l,
+                }]
+            }
+            Node::Verbatim(lines) => {
+                let (pre, ctx) = self.due_newline(ctx);
+                let mut bad = 0;
+                let mut end = ctx.col;
+                for (i, l) in lines.iter().enumerate() {
+                    let start = if i == 0 { ctx.col } else { 0 };
+                    end = start + text_width(l);
+                    bad += self.overflow(ctx, start, end);
+                }
+                let n = lines.len() as u32 - 1;
+                let pen = 2 * n as i32 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                let l = Lay { bad, pen, lines: n, col: end, st: St::Mid, r: Rc::new(R::Verbatim(id)) };
+                vec![match pre {
+                    Some(p) => p.then(l),
+                    None => l,
+                }]
+            }
+            Node::EndLine => {
+                let st = if ctx.st == St::Mid { St::Due } else { ctx.st };
+                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st, r: Rc::new(R::Nil) }]
+            }
+            Node::Break { forced } => match ctx.st {
+                St::Bol => vec![Lay {
+                    bad: 0,
+                    pen: 0,
+                    lines: 0,
+                    col: ctx.indent,
+                    st: St::Bol,
+                    r: Rc::new(R::Indent(ctx.indent)),
+                }],
+                St::Mid if ctx.flat && !forced => vec![],
+                _ => {
+                    let pen = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                    vec![Lay { bad: 0, pen, lines: 1, col: ctx.indent, st: St::Bol, r: Rc::new(R::Nl(ctx.indent)) }]
+                }
+            },
+            Node::Blank => {
+                let extra = if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                let nl = Rc::new(R::Nl(ctx.indent));
+                if ctx.st == St::Bol {
+                    vec![Lay { bad: 0, pen: 2 + extra, lines: 1, col: ctx.indent, st: St::Bol, r: nl }]
+                } else {
+                    let r = Rc::new(R::Cat(nl.clone(), nl));
+                    vec![Lay { bad: 0, pen: 4 + extra, lines: 2, col: ctx.indent, st: St::Bol, r }]
+                }
+            }
+            Node::Concat(children) => {
+                let mut cur = vec![Lay {
+                    bad: 0,
+                    pen: 0,
+                    lines: 0,
+                    col: ctx.col,
+                    st: ctx.st,
+                    r: Rc::new(R::Nil),
+                }];
+                for &c in children {
+                    let mut next = Vec::new();
+                    for l in &cur {
+                        let f = self.eval(c, Ctx { col: l.col, st: l.st, ..ctx });
+                        for m in f.iter() {
+                            next.push(Lay {
+                                bad: l.bad + m.bad,
+                                pen: l.pen + m.pen,
+                                lines: l.lines + m.lines,
+                                col: m.col,
+                                st: m.st,
+                                r: match (&*l.r, &*m.r) {
+                                    (R::Nil, _) => m.r.clone(),
+                                    (_, R::Nil) => l.r.clone(),
+                                    _ => Rc::new(R::Cat(l.r.clone(), m.r.clone())),
+                                },
+                            });
+                        }
+                    }
+                    cur = prune(next);
+                    if cur.is_empty() {
+                        break;
+                    }
+                }
+                cur
+            }
+            Node::Alt(a, b) => {
+                let (a, b) = (*a, *b);
+                let mut v: Vec<Lay> = self.eval(a, ctx).to_vec();
+                v.extend(self.eval(b, ctx).iter().cloned());
+                prune(v)
+            }
+            Node::Nest(n, d) => {
+                let d = *d;
+                self.eval(d, Ctx { indent: ctx.indent + n, ..ctx }).to_vec()
+            }
+            Node::Flat(d) => {
+                let d = *d;
+                self.eval(d, Ctx { flat: true, ..ctx }).to_vec()
+            }
+            Node::Cost(c, d) => {
+                let (c, d) = (*c, *d);
+                self.eval(d, ctx).iter().map(|l| Lay { pen: l.pen + c, ..l.clone() }).collect()
+            }
+            Node::KeepTogether(c, d) => {
+                let (c, d) = (*c, *d);
+                let v = self
+                    .eval(d, ctx)
+                    .iter()
+                    .map(|l| Lay { pen: l.pen + if l.lines > 0 { c } else { 0 }, ..l.clone() })
+                    .collect();
+                prune(v)
+            }
+            Node::Fallback(a, b) => {
+                let (a, b) = (*a, *b);
+                let fa = self.eval(a, ctx);
+                if fa.iter().any(|l| l.bad == 0) {
+                    fa.to_vec()
+                } else {
+                    let mut v = fa.to_vec();
+                    v.extend(self.eval(b, ctx).iter().cloned());
+                    prune(v)
+                }
+            }
+            Node::IgnoreOverflow(d) => {
+                let d = *d;
+                self.eval(d, Ctx { ignore: true, ..ctx }).to_vec()
+            }
+        };
+        let f = Rc::new(res);
+        if cacheable {
+            self.memo.insert((id, ctx), f.clone());
+        }
+        f
+    }
+}
+
+struct Out<'a> {
+    doc: &'a Doc,
+    s: String,
+    pending: Option<u32>,
+}
+
+impl Out<'_> {
+    fn write_text(&mut self, t: &str) {
+        if t.is_empty() {
+            return;
+        }
+        if let Some(i) = self.pending.take() {
+            self.s.extend(std::iter::repeat_n(' ', i as usize));
+        }
+        self.s.push_str(t);
+    }
+
+    fn render(&mut self, r: &Rc<R>) {
+        let mut stack = vec![r.clone()];
+        while let Some(r) = stack.pop() {
+            match &*r {
+                R::Nil => {}
+                R::Text(id) => {
+                    if let Node::Text(t) = &self.doc.nodes[*id as usize] {
+                        let t = t.to_string();
+                        self.write_text(&t);
+                    }
+                }
+                R::Raw(id, start) => {
+                    if let Node::Raw(lines) = &self.doc.nodes[*id as usize] {
+                        for (i, (rel, t)) in lines.iter().enumerate() {
+                            if i > 0 {
+                                trim_trailing(&mut self.s);
+                                self.s.push('\n');
+                                self.pending = Some((*start as i32 + rel).max(0) as u32);
+                            }
+                            let t = t.to_string();
+                            self.write_text(&t);
+                        }
+                    }
+                }
+                R::Verbatim(id) => {
+                    if let Node::Verbatim(lines) = &self.doc.nodes[*id as usize] {
+                        for (i, t) in lines.iter().enumerate() {
+                            if i == 0 {
+                                let t = t.to_string();
+                                self.write_text(&t);
+                            } else {
+                                self.s.push('\n');
+                                self.s.push_str(t);
+                            }
+                        }
+                    }
+                }
+                R::Nl(i) => {
+                    trim_trailing(&mut self.s);
+                    self.s.push('\n');
+                    self.pending = Some(*i);
+                }
+                R::Indent(i) => {
+                    if self.pending.is_some() {
+                        self.pending = Some(*i);
+                    }
+                }
+                R::Cat(a, b) => {
+                    stack.push(b.clone());
+                    stack.push(a.clone());
+                }
+            }
+        }
+    }
+}
+
+fn trim_trailing(s: &mut String) {
+    let n = s.trim_end_matches([' ', '\t']).len();
+    s.truncate(n);
+}
+
+/// Resolves a sequence of top-level docs, each starting on a new line, and
+/// renders the result. Choosing per item is exact because each item starts
+/// at the beginning of a line.
+pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
+    let mut out = Out { doc, s: String::new(), pending: Some(0) };
+    for &item in items {
+        // A fresh resolver per item keeps the memo small.
+        let mut res = Resolver::new(doc, width);
+        let ctx = Ctx { col: 0, indent: 0, flat: false, st: St::Bol, ignore: false };
+        let f = res.eval(item, ctx);
+        let best = f
+            .iter()
+            .min_by_key(|l| (l.bad, l.pen, l.col))
+            .expect("a top-level item always has a layout");
+        out.render(&best.r);
+        // Every item ends its line.
+        trim_trailing(&mut out.s);
+        if !out.s.is_empty() && !out.s.ends_with('\n') {
+            out.s.push('\n');
+        }
+        out.pending = Some(0);
+    }
+    out.s
+}
+
+/// Aligns trailing comments (marked with SENTINEL) of consecutive lines into
+/// one column, then removes the markers.
+pub fn align_trailing_comments(s: &str, max_width: usize, enabled: bool) -> String {
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if !enabled || !lines[i].contains(SENTINEL) {
+            out.push(lines[i].replace(SENTINEL, ""));
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < lines.len() && lines[j].contains(SENTINEL) {
+            j += 1;
+        }
+        // Lines i..j form a run. Split each into code and comment.
+        let parts: Vec<(String, String)> = lines[i..j]
+            .iter()
+            .map(|l| {
+                let (code, rest) = l.split_once(SENTINEL).unwrap();
+                (code.trim_end().to_string(), rest.replace(SENTINEL, ""))
+            })
+            .collect();
+        let w = |s: &str| s.chars().count();
+        let fits = |p: &(String, String)| w(&p.0) + w(&p.1) <= max_width;
+        let target = parts.iter().filter(|p| fits(p)).map(|p| w(&p.0)).max();
+        for p in &parts {
+            let pad = match target {
+                Some(t) if t >= w(&p.0) && t + w(&p.1) <= max_width => t - w(&p.0),
+                _ => 0,
+            };
+            out.push(format!("{}{}{}", p.0, " ".repeat(pad), p.1));
+        }
+        i = j;
+    }
+    out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(d: &mut Doc, ws: &[&str]) -> DocId {
+        let mut v = Vec::new();
+        for (i, w) in ws.iter().enumerate() {
+            if i > 0 {
+                let sp = d.text(" ");
+                let br = d.brk();
+                v.push(d.alt(sp, br));
+            }
+            v.push(d.text(*w));
+        }
+        d.cat(v)
+    }
+
+    #[test]
+    fn paragraph_wrapping_from_the_paper() {
+        // Page width 8: "aaa bbb" fits, "ccc" goes to the next line.
+        let mut d = Doc::default();
+        let p = words(&mut d, &["aaa", "bbb", "ccc"]);
+        assert_eq!(render_items(&d, &[p], 8), "aaa bbb\nccc\n");
+    }
+
+    #[test]
+    fn non_greedy_choice() {
+        // A greedy printer keeps `f(a, b, c)` flat on the first line and
+        // then overflows the tail; the resolver breaks the earlier group
+        // instead because that yields fewer lines without overflow.
+        let mut d = Doc::default();
+        let args = words(&mut d, &["xxxxx", "yyyyy"]);
+        let flat = d.flat(args);
+        let open = d.text("call(");
+        let close = d.text(")");
+        let b1 = d.brk();
+        let b2 = d.brk();
+        let inner = d.cat(vec![b1, args]);
+        let nested = d.nest(2, inner);
+        let broken = d.cat(vec![open, nested, b2, close]);
+        let flat_call = d.cat(vec![open, flat, close]);
+        let call = d.alt(flat_call, broken);
+        let tail = d.text(" + zzzzzzzzz");
+        let all = d.cat(vec![call, tail]);
+        assert_eq!(render_items(&d, &[all], 20), "call(\n  xxxxx yyyyy\n) + zzzzzzzzz\n");
+    }
+
+    #[test]
+    fn break_at_line_start_adds_no_empty_line() {
+        let mut d = Doc::default();
+        let a = d.text("a");
+        let h = d.hard();
+        let b = d.brk();
+        let c = d.text("c");
+        let all = d.cat(vec![a, h, b, c]);
+        assert_eq!(render_items(&d, &[all], 80), "a\nc\n");
+    }
+}

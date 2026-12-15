@@ -1,0 +1,558 @@
+//! A lossless SystemVerilog lexer. Comments and compiler directives are
+//! attached to tokens as trivia, so the parser never sees them and the
+//! formatter can put them back where they were.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ident,
+    Keyword,
+    SysIdent,
+    Macro,
+    Number,
+    Str,
+    Op,
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+pub struct Comment {
+    /// The text, with lines after the first stored with their column
+    /// relative to the first line.
+    pub lines: Vec<(i32, String)>,
+    /// Starts on its own line.
+    pub own_line: bool,
+    /// A blank line comes before it.
+    pub blank_before: bool,
+    /// Code does not follow on its line (always true for line comments
+    /// and directives).
+    pub newline_after: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub kind: Kind,
+    pub text: String,
+    /// Byte offsets in the source.
+    pub start: usize,
+    pub end: usize,
+    /// Column of the token in its source line.
+    pub col: u32,
+    pub leading: Vec<Comment>,
+    pub trailing: Vec<Comment>,
+    /// The token starts a source line.
+    pub own_line: bool,
+    /// A blank line comes right before the token (after its comments).
+    pub blank_before: bool,
+}
+
+impl Token {
+    pub fn is(&self, s: &str) -> bool {
+        matches!(self.kind, Kind::Op | Kind::Keyword) && self.text == s
+    }
+}
+
+const KEYWORDS: &[&str] = &[
+    "accept_on", "alias", "always", "always_comb", "always_ff", "always_latch", "and", "assert",
+    "assign", "assume", "automatic", "before", "begin", "bind", "bins", "binsof", "bit", "break",
+    "buf", "bufif0", "bufif1", "byte", "case", "casex", "casez", "cell", "chandle", "checker",
+    "class", "clocking", "cmos", "config", "const", "constraint", "context", "continue", "cover",
+    "covergroup", "coverpoint", "cross", "deassign", "default", "defparam", "design", "disable",
+    "dist", "do", "edge", "else", "end", "endcase", "endchecker", "endclass", "endclocking",
+    "endconfig", "endfunction", "endgenerate", "endgroup", "endinterface", "endmodule",
+    "endpackage", "endprimitive", "endprogram", "endproperty", "endspecify", "endsequence",
+    "endtable", "endtask", "enum", "event", "eventually", "expect", "export", "extends", "extern",
+    "final", "first_match", "for", "force", "foreach", "forever", "fork", "forkjoin", "function",
+    "generate", "genvar", "global", "highz0", "highz1", "if", "iff", "ifnone", "ignore_bins",
+    "illegal_bins", "implements", "implies", "import", "incdir", "include", "initial", "inout",
+    "input", "inside", "instance", "int", "integer", "interconnect", "interface", "intersect",
+    "join", "join_any", "join_none", "large", "let", "liblist", "library", "local", "localparam",
+    "logic", "longint", "macromodule", "matches", "medium", "modport", "module", "nand",
+    "negedge", "nettype", "new", "nexttime", "nmos", "nor", "noshowcancelled", "not", "notif0",
+    "notif1", "null", "or", "output", "package", "packed", "parameter", "pmos", "posedge",
+    "primitive", "priority", "program", "property", "protected", "pull0", "pull1", "pulldown",
+    "pullup", "pulsestyle_ondetect", "pulsestyle_onevent", "pure", "rand", "randc", "randcase",
+    "randsequence", "rcmos", "real", "realtime", "ref", "reg", "reject_on", "release", "repeat",
+    "restrict", "return", "rnmos", "rpmos", "rtran", "rtranif0", "rtranif1", "s_always",
+    "s_eventually", "s_nexttime", "s_until", "s_until_with", "scalared", "sequence", "shortint",
+    "shortreal", "showcancelled", "signed", "small", "soft", "solve", "specify", "specparam",
+    "static", "string", "strong", "strong0", "strong1", "struct", "super", "supply0", "supply1",
+    "sync_accept_on", "sync_reject_on", "table", "tagged", "task", "this", "throughout", "time",
+    "timeprecision", "timeunit", "tran", "tranif0", "tranif1", "tri", "tri0", "tri1", "triand",
+    "trior", "trireg", "type", "typedef", "union", "unique", "unique0", "unsigned", "until",
+    "until_with", "untyped", "use", "uwire", "var", "vectored", "virtual", "void", "wait",
+    "wait_order", "wand", "weak", "weak0", "weak1", "while", "wildcard", "wire", "with", "within",
+    "wor", "xnor", "xor",
+];
+
+/// Directives that take the rest of the line (with `\` continuations).
+const LINE_DIRECTIVES: &[&str] = &[
+    "define", "undef", "include", "timescale", "default_nettype", "line", "pragma",
+    "unconnected_drive", "begin_keywords", "end_keywords", "__FILE__", "__LINE__",
+];
+/// Directives followed by one identifier.
+const NAME_DIRECTIVES: &[&str] = &["ifdef", "ifndef", "elsif"];
+/// Directives without arguments.
+const BARE_DIRECTIVES: &[&str] =
+    &["else", "endif", "resetall", "celldefine", "endcelldefine", "nounconnected_drive", "undefineall"];
+
+const OPS: &[&str] = &[
+    "<<<=", ">>>=", "===", "!==", "==?", "!=?", "<<<", ">>>", "<->", "->>", "|->", "|=>", "<<=",
+    ">>=", "+:", "-:", "::", "**", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "++", "--",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "~&", "~|", "~^", "^~", "->", "##", "'{",
+    "+", "-", "*", "/", "%", "<", ">", "=", "!", "~", "&", "|", "^", "?", ":", ";", ",", ".",
+    "(", ")", "[", "]", "{", "}", "@", "#", "'", "$",
+];
+
+/// IEEE 1364-2005 reserved words, for `.v` files.
+const KEYWORDS_2005: &[&str] = &[
+    "always", "and", "assign", "automatic", "begin", "buf", "bufif0", "bufif1", "case", "casex",
+    "casez", "cell", "cmos", "config", "deassign", "default", "defparam", "design", "disable",
+    "edge", "else", "end", "endcase", "endconfig", "endfunction", "endgenerate", "endmodule",
+    "endprimitive", "endspecify", "endtable", "endtask", "event", "for", "force", "forever",
+    "fork", "function", "generate", "genvar", "highz0", "highz1", "if", "ifnone", "incdir",
+    "include", "initial", "inout", "input", "instance", "integer", "join", "large", "liblist",
+    "library", "localparam", "macromodule", "medium", "module", "nand", "negedge", "nmos", "nor",
+    "noshowcancelled", "not", "notif0", "notif1", "or", "output", "parameter", "pmos", "posedge",
+    "primitive", "pull0", "pull1", "pulldown", "pullup", "pulsestyle_ondetect",
+    "pulsestyle_onevent", "rcmos", "real", "realtime", "reg", "release", "repeat", "rnmos",
+    "rpmos", "rtran", "rtranif0", "rtranif1", "scalared", "showcancelled", "signed", "small",
+    "specify", "specparam", "strong0", "strong1", "supply0", "supply1", "table", "task", "time",
+    "tran", "tranif0", "tranif1", "tri", "tri0", "tri1", "triand", "trior", "trireg", "unsigned",
+    "use", "uwire", "vectored", "wait", "wand", "weak0", "weak1", "while", "wire", "wor", "xnor",
+    "xor",
+];
+
+pub fn is_keyword_2005(s: &str) -> bool {
+    static SET: std::sync::OnceLock<rustc_hash::FxHashSet<&'static str>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| KEYWORDS_2005.iter().copied().collect()).contains(s)
+}
+
+pub fn is_keyword(s: &str) -> bool {
+    static SET: std::sync::OnceLock<rustc_hash::FxHashSet<&'static str>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| KEYWORDS.iter().copied().collect()).contains(s)
+}
+
+#[derive(Debug)]
+pub struct LexError {
+    pub offset: usize,
+    pub msg: String,
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    b: &'a [u8],
+    i: usize,
+    line_start: usize,
+    tokens: Vec<Token>,
+    pending: Vec<Comment>,
+    /// Newlines seen since the last token or comment.
+    newlines: u32,
+    at_file_start: bool,
+    /// SystemVerilog keywords; otherwise Verilog-2005 ones.
+    sv: bool,
+}
+
+fn is_ident_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_'
+}
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
+}
+
+impl<'a> Lexer<'a> {
+    fn col(&self, at: usize) -> u32 {
+        self.src[self.line_start..at].chars().count() as u32
+    }
+
+    fn peek(&self, k: usize) -> u8 {
+        *self.b.get(self.i + k).unwrap_or(&0)
+    }
+
+    /// Splits multi-line comment text into lines with relative columns.
+    fn comment_lines(&self, start: usize, text: &str) -> Vec<(i32, String)> {
+        let base = self.col(start) as i32;
+        let mut out = Vec::new();
+        for (n, line) in text.split('\n').enumerate() {
+            let line = line.trim_end_matches('\r');
+            if n == 0 {
+                out.push((0, line.trim_end().to_string()));
+            } else {
+                let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count() as i32;
+                let t = line.trim();
+                out.push((if t.is_empty() { 0 } else { indent - base }, t.to_string()));
+            }
+        }
+        out
+    }
+
+    fn push_comment(&mut self, start: usize, end: usize, always_newline_after: bool) {
+        let text = &self.src[start..end];
+        let lines = self.comment_lines(start, text);
+        // Advance line bookkeeping past newlines inside the comment.
+        if let Some(p) = text.rfind('\n') {
+            self.line_start = start + p + 1;
+        }
+        let own_line = self.newlines > 0 || self.at_file_start;
+        let rest = &self.src[end..];
+        let next_line_break = rest.find('\n').unwrap_or(rest.len());
+        let newline_after = always_newline_after
+            || rest[..next_line_break].trim().is_empty()
+            || rest[..next_line_break].trim_start().starts_with("//");
+        // A comment on the line of a directive (or of another comment that
+        // has no code after it) stays on that line.
+        if !own_line && !self.pending.is_empty() {
+            let last = self.pending.last_mut().unwrap();
+            if last.newline_after || always_newline_after {
+                let mut lines = lines.into_iter();
+                let (_, first) = lines.next().unwrap();
+                let tail = &mut last.lines.last_mut().unwrap().1;
+                tail.push(' ');
+                tail.push_str(&first);
+                last.lines.extend(lines);
+                last.newline_after = newline_after;
+                self.newlines = 0;
+                return;
+            }
+        }
+        let c = Comment { lines, own_line, blank_before: self.newlines > 1, newline_after };
+        // A comment on the line of the previous token, followed by the end
+        // of the line, trails that token.
+        if !own_line && newline_after {
+            if let Some(t) = self.tokens.last_mut() {
+                if self.pending.is_empty() {
+                    t.trailing.push(c);
+                    self.newlines = 0;
+                    return;
+                }
+            }
+        }
+        self.pending.push(c);
+        self.newlines = 0;
+        self.at_file_start = false;
+    }
+
+    fn push_token(&mut self, kind: Kind, start: usize, end: usize, text: String) {
+        let own_line = self.newlines > 0 || self.at_file_start;
+        let blank_before = self.newlines > 1;
+        let col = self.col(start);
+        self.tokens.push(Token {
+            kind,
+            text,
+            start,
+            end,
+            col,
+            leading: std::mem::take(&mut self.pending),
+            trailing: Vec::new(),
+            own_line,
+            blank_before,
+        });
+        self.newlines = 0;
+        self.at_file_start = false;
+    }
+
+    fn run(mut self) -> Result<Vec<Token>, LexError> {
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            let start = self.i;
+            match c {
+                b'\n' => {
+                    self.newlines += 1;
+                    self.i += 1;
+                    self.line_start = self.i;
+                }
+                b' ' | b'\t' | b'\r' | 0x0c => self.i += 1,
+                b'/' if self.peek(1) == b'/' => {
+                    while self.i < self.b.len() && self.b[self.i] != b'\n' {
+                        self.i += 1;
+                    }
+                    self.push_comment(start, self.i, true);
+                }
+                b'/' if self.peek(1) == b'*' => {
+                    match self.src[self.i + 2..].find("*/") {
+                        Some(p) => self.i += 2 + p + 2,
+                        None => return Err(self.err(start, "unterminated block comment")),
+                    }
+                    self.push_comment(start, self.i, false);
+                }
+                b'(' if self.peek(1) == b'*' && !self.src[self.i + 2..].trim_start().starts_with(')') => {
+                    // Attribute instance `(* ... *)`: kept like a comment.
+                    match self.src[self.i + 2..].find("*)") {
+                        Some(p) => self.i += 2 + p + 2,
+                        None => return Err(self.err(start, "unterminated attribute")),
+                    }
+                    let text = &self.src[start..self.i];
+                    let lines = self.comment_lines(start, text);
+                    let own_line = self.newlines > 0 || self.at_file_start;
+                    let rest = &self.src[self.i..];
+                    let eol = rest.find('\n').unwrap_or(rest.len());
+                    let newline_after = rest[..eol].trim().is_empty();
+                    self.pending.push(Comment { lines, own_line, blank_before: self.newlines > 1, newline_after });
+                    self.newlines = 0;
+                    self.at_file_start = false;
+                }
+                b'`' => self.directive_or_macro(start)?,
+                b'"' => {
+                    self.i += 1;
+                    loop {
+                        match self.b.get(self.i) {
+                            None | Some(b'\n') => return Err(self.err(start, "unterminated string")),
+                            Some(b'\\') => self.i += 2,
+                            Some(b'"') => {
+                                self.i += 1;
+                                break;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Str, start, self.i, t);
+                }
+                b'\\' => {
+                    // Escaped identifier: up to white space. The trailing
+                    // space is part of the text so that it is never lost.
+                    while self.i < self.b.len() && !self.b[self.i].is_ascii_whitespace() {
+                        self.i += 1;
+                    }
+                    let t = format!("{} ", &self.src[start..self.i]);
+                    self.push_token(Kind::Ident, start, self.i, t);
+                }
+                b'$' if is_ident(self.peek(1)) => {
+                    self.i += 1;
+                    while self.i < self.b.len() && is_ident(self.b[self.i]) {
+                        self.i += 1;
+                    }
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::SysIdent, start, self.i, t);
+                }
+                c if is_ident_start(c) => {
+                    while self.i < self.b.len() && is_ident(self.b[self.i]) {
+                        self.i += 1;
+                    }
+                    let t = &self.src[start..self.i];
+                    let kw = if self.sv { is_keyword(t) } else { is_keyword_2005(t) };
+                    let kind = if kw { Kind::Keyword } else { Kind::Ident };
+                    self.push_token(kind, start, self.i, t.to_string());
+                }
+                c if c.is_ascii_digit() => self.number(start),
+                b'\'' if self.based_follows(self.i) => self.number(start),
+                b'\'' if matches!(self.peek(1), b'0' | b'1' | b'x' | b'X' | b'z' | b'Z')
+                    && !is_ident(self.peek(2)) =>
+                {
+                    self.i += 2;
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Number, start, self.i, t);
+                }
+                _ => {
+                    let rest = &self.src[self.i..];
+                    match OPS.iter().find(|op| rest.starts_with(**op)) {
+                        Some(op) => {
+                            self.i += op.len();
+                            self.push_token(Kind::Op, start, self.i, op.to_string());
+                        }
+                        None => {
+                            let ch = rest.chars().next().unwrap();
+                            return Err(self.err(start, &format!("unexpected character {ch:?}")));
+                        }
+                    }
+                }
+            }
+        }
+        let end = self.b.len();
+        self.push_token(Kind::Eof, end, end, String::new());
+        Ok(self.tokens)
+    }
+
+    fn err(&self, offset: usize, msg: &str) -> LexError {
+        LexError { offset, msg: msg.to_string() }
+    }
+
+    /// `'` [sS] base, possibly after a size.
+    fn based_follows(&self, at: usize) -> bool {
+        let b = self.b;
+        if b.get(at) != Some(&b'\'') {
+            return false;
+        }
+        let mut j = at + 1;
+        if matches!(b.get(j), Some(b's' | b'S')) {
+            j += 1;
+        }
+        matches!(b.get(j), Some(b'b' | b'B' | b'o' | b'O' | b'd' | b'D' | b'h' | b'H'))
+    }
+
+    fn number(&mut self, start: usize) {
+        let b = self.b;
+        if b[self.i].is_ascii_digit() {
+            while self.i < b.len() && (b[self.i].is_ascii_digit() || b[self.i] == b'_') {
+                self.i += 1;
+            }
+            // Real number or time literal.
+            if self.peek(0) == b'.' && self.peek(1).is_ascii_digit() {
+                self.i += 1;
+                while self.i < b.len() && (b[self.i].is_ascii_digit() || b[self.i] == b'_') {
+                    self.i += 1;
+                }
+            }
+            if matches!(self.peek(0), b'e' | b'E')
+                && (self.peek(1).is_ascii_digit()
+                    || (matches!(self.peek(1), b'+' | b'-') && self.peek(2).is_ascii_digit()))
+            {
+                self.i += 2;
+                while self.i < b.len() && b[self.i].is_ascii_digit() {
+                    self.i += 1;
+                }
+            }
+            for unit in ["fs", "ps", "ns", "us", "ms", "s"] {
+                if self.src[self.i..].starts_with(unit)
+                    && !is_ident(*b.get(self.i + unit.len()).unwrap_or(&0))
+                {
+                    self.i += unit.len();
+                    break;
+                }
+            }
+            // A size, then spaces, then a base.
+            let mut j = self.i;
+            while matches!(b.get(j), Some(b' ' | b'\t')) {
+                j += 1;
+            }
+            if !self.based_follows(j) {
+                let t = self.src[start..self.i].to_string();
+                self.push_token(Kind::Number, start, self.i, t);
+                return;
+            }
+            self.i = j;
+        }
+        // Base and value.
+        self.i += 1;
+        if matches!(self.peek(0), b's' | b'S') {
+            self.i += 1;
+        }
+        self.i += 1;
+        let mut j = self.i;
+        while matches!(b.get(j), Some(b' ' | b'\t')) {
+            j += 1;
+        }
+        if b.get(j).is_some_and(|c| c.is_ascii_hexdigit() || b"xXzZ?_".contains(c)) {
+            self.i = j;
+            while self.i < b.len() && (b[self.i].is_ascii_hexdigit() || b"xXzZ?_".contains(&b[self.i])) {
+                self.i += 1;
+            }
+        }
+        // Spaces inside a based number are dropped.
+        let t: String = self.src[start..self.i].chars().filter(|c| !c.is_whitespace()).collect();
+        self.push_token(Kind::Number, start, self.i, t);
+    }
+
+    fn directive_or_macro(&mut self, start: usize) -> Result<(), LexError> {
+        let b = self.b;
+        self.i += 1;
+        let name_start = self.i;
+        while self.i < b.len() && is_ident(b[self.i]) {
+            self.i += 1;
+        }
+        let name = &self.src[name_start..self.i];
+        if name.is_empty() {
+            return Err(self.err(start, "stray backtick"));
+        }
+        if LINE_DIRECTIVES.contains(&name) {
+            // To the end of the line, following `\` continuations.
+            loop {
+                while self.i < b.len() && b[self.i] != b'\n' {
+                    self.i += 1;
+                }
+                let line = self.src[start..self.i].trim_end_matches(['\r', ' ', '\t']);
+                if line.ends_with('\\') && self.i < b.len() {
+                    self.i += 1;
+                    continue;
+                }
+                break;
+            }
+            // Keep a trailing `// comment` on the directive line attached.
+            self.push_directive(start, self.i);
+        } else if NAME_DIRECTIVES.contains(&name) {
+            while matches!(b.get(self.i), Some(b' ' | b'\t')) {
+                self.i += 1;
+            }
+            while self.i < b.len() && is_ident(b[self.i]) {
+                self.i += 1;
+            }
+            self.push_directive(start, self.i);
+        } else if BARE_DIRECTIVES.contains(&name) {
+            self.push_directive(start, self.i);
+        } else {
+            let t = self.src[start..self.i].to_string();
+            self.push_token(Kind::Macro, start, self.i, t);
+        }
+        Ok(())
+    }
+
+    fn push_directive(&mut self, start: usize, end: usize) {
+        // Directives always sit on their own line.
+        let text = &self.src[start..end];
+        let lines = self.comment_lines(start, text);
+        if let Some(p) = text.rfind('\n') {
+            self.line_start = start + p + 1;
+        }
+        let blank_before = self.newlines > 1;
+        self.pending.push(Comment { lines, own_line: true, blank_before, newline_after: true });
+        self.newlines = 0;
+        self.at_file_start = false;
+    }
+}
+
+pub fn lex(src: &str, sv: bool) -> Result<Vec<Token>, LexError> {
+    Lexer {
+        sv,
+        src,
+        b: src.as_bytes(),
+        i: 0,
+        line_start: 0,
+        tokens: Vec::new(),
+        pending: Vec::new(),
+        newlines: 0,
+        at_file_start: true,
+    }
+    .run()
+}
+
+/// The token and comment stream that formatting must preserve: token texts
+/// and comment texts with white space normalized.
+pub fn fingerprint(tokens: &[Token]) -> Vec<String> {
+    let mut v = Vec::new();
+    let norm = |c: &Comment| {
+        c.lines.iter().map(|(_, l)| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    for t in tokens {
+        for c in &t.leading {
+            v.push(format!("c:{}", norm(c)));
+        }
+        v.push(format!("t:{}", t.text));
+        for c in &t.trailing {
+            v.push(format!("c:{}", norm(c)));
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lex_sv(s: &str) -> Result<Vec<Token>, LexError> {
+        lex(s, true)
+    }
+
+    #[test]
+    fn sized_number_with_spaces() {
+        let t = lex_sv("x = 25'd 27_000_000 + 8 'hFF + 'x;").unwrap();
+        let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["x", "=", "25'd27_000_000", "+", "8'hFF", "+", "'x", ";", ""]);
+    }
+
+    #[test]
+    fn trailing_and_leading_comments() {
+        let t = lex_sv("a; // one\n// two\nb;").unwrap();
+        assert_eq!(t[1].trailing.len(), 1);
+        assert_eq!(t[2].leading.len(), 1);
+        assert!(t[2].leading[0].own_line);
+    }
+}

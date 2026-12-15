@@ -1,0 +1,5 @@
+indent_width = 4
+port_list = "auto"
+instance_connections = "auto"
+align = false
+spaces_in_index_arithmetic = true
