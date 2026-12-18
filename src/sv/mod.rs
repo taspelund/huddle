@@ -1490,11 +1490,45 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The rest of a streaming concatenation after its `{` (in `open`):
+    /// `{<<8{a, b}}`, `{>>{x}}`, `{<<byte{p with [0 +: n]}}`.
+    fn streaming(&mut self, open: DocId) -> Parsed<DocId> {
+        let mut v = vec![open, self.bump()];
+        if !self.at("{") {
+            // The slice size: a number, a constant, or a type.
+            if self.cur().kind == Kind::Keyword {
+                v.push(self.bump());
+            } else {
+                let e = self.expr()?;
+                v.push(self.edoc(e));
+            }
+        }
+        let inner_open = self.expect("{")?;
+        let mut items = Vec::new();
+        while !self.at("}") && !self.at_eof() {
+            let first = self.begin_item();
+            let e = self.expr()?;
+            let mut cell = vec![self.edoc(e)];
+            if self.at("with") {
+                cell.push(self.sp());
+                cell.push(self.bump());
+                cell.push(self.sp());
+                cell.push(self.select()?);
+            }
+            let mut cells = vec![Some(self.d.cat(cell))];
+            self.list_comma(&mut cells, "}")?;
+            items.push(ListItem { first, cells, tight: false });
+        }
+        v.push(self.list(inner_open, items, "}", ListStyle::Auto, true)?);
+        v.push(self.expect("}")?);
+        Ok(self.d.cat(v))
+    }
+
     /// `{a, b}` or `{n{a, b}}`.
     fn concat(&mut self) -> Parsed<DocId> {
         let open = self.bump();
         if self.at("<<") || self.at(">>") {
-            return Err(());
+            return self.streaming(open);
         }
         if self.at("}") {
             let c = self.bump();
