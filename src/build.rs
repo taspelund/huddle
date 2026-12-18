@@ -389,15 +389,21 @@ impl<'a> P<'a> {
                 if !present[j] {
                     continue;
                 }
+                // Padding lines up only cells that stay on one line.
                 if let Some(c) = r[j] {
-                    v.push(c);
+                    v.push(self.d.flat(c));
                 }
                 v.push(self.d.spaces((colw[j] - w[j] + 1) as usize));
             }
             if let Some(Some(last)) = r.last() {
                 v.push(*last);
             }
-            out.push(self.d.cat(v));
+            // A row drops its padding, for a small cost, when the padded
+            // cells would not fit on one line with the rest of the row.
+            let aligned = self.d.cat(v);
+            let unaligned = self.join_cells(r, tight);
+            let unaligned = self.d.cost(1, unaligned);
+            out.push(self.d.alt(aligned, unaligned));
         }
         out
     }
