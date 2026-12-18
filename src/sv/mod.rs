@@ -1949,7 +1949,8 @@ impl<'a> Builder<'a> {
                 v.push(self.d.cat(r));
             } else if self.at("[") {
                 v.push(self.select()?);
-            } else if self.at(".") && (self.nth(1).kind == Kind::Ident || self.nth(1).is("new")) {
+            } else if self.at(".") && (matches!(self.nth(1).kind, Kind::Ident | Kind::Macro) || self.nth(1).is("new")) {
+                // A member or method, or a macro that names one: `blk.`gfn`.
                 v.push(self.bump());
                 v.push(self.bump());
                 called = self.t[self.pos - 1].text.clone();
