@@ -315,19 +315,14 @@ impl<'a> P<'a> {
     }
 
     fn architecture(&mut self) -> PR<DocId> {
+        // `architecture name of entity is`
         let kw = self.bump();
-        let mut v = vec![kw];
-        for _ in 0..3 {
-            // name of entity is
-            v.push(self.sp());
-            v.push(self.bump());
-        }
-        if !self.t[self.pos - 2].is("of") {
-            return Err(());
-        }
-        v.push(self.sp());
-        v.push(self.expect("is")?);
-        let head = self.d.cat(v);
+        let (s1, s2, s3, s4) = (self.sp(), self.sp(), self.sp(), self.sp());
+        let name = self.ident()?;
+        let of = self.expect("of")?;
+        let entity = self.ident()?;
+        let is = self.expect("is")?;
+        let head = self.d.cat(vec![kw, s1, name, s2, of, s3, entity, s4, is]);
         self.decls_then_stmts(head, Ctx::Module, Ctx::Module, true)
     }
 
