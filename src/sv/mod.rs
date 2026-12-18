@@ -1365,7 +1365,16 @@ impl<'a> Builder<'a> {
             }
             Kind::Number | Kind::Str => Ok(self.bump()),
             Kind::SysIdent | Kind::Macro => {
-                let n = self.bump();
+                let mut n = self.bump();
+                // `$unit::x` names x in the compilation-unit scope.
+                if self.t[self.pos - 1].text == "$unit" {
+                    let mut v = vec![n];
+                    while self.at("::") {
+                        v.push(self.bump());
+                        v.push(self.ident()?);
+                    }
+                    n = self.d.cat(v);
+                }
                 if self.at("(") {
                     let a = self.call_args()?;
                     return Ok(self.d.cat(vec![n, a]));
