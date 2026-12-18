@@ -723,13 +723,6 @@ impl<'a> Builder<'a> {
         let s = self.sp();
         let open = self.expect("(")?;
         let mut v = vec![kw, s, open];
-        // Initialization: optional type, then assignments.
-        while self.at_any(&["genvar", "int", "integer", "automatic", "var", "logic", "bit", "byte", "longint", "shortint"])
-            || (self.at("unsigned") || self.at("signed"))
-        {
-            v.push(self.bump());
-            v.push(self.sp());
-        }
         v.push(self.assign_list(";")?);
         v.push(self.expect(";")?);
         if !self.at(";") {
@@ -747,10 +740,15 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(v))
     }
 
-    /// `a = 1, b++` inside `for (...)`.
+    /// `a = 1, b++` inside `for (...)`. In the initialization, each
+    /// assignment may declare its variable: `int i = 0, T t = t.first()`.
     fn assign_list(&mut self, end: &str) -> Parsed<DocId> {
         let mut v = Vec::new();
         while !self.at(end) {
+            if let Some(ty) = self.type_cell()? {
+                v.push(ty);
+                v.push(self.sp());
+            }
             let lhs = self.unary()?;
             v.push(self.edoc(lhs));
             if self.at_any(ASSIGN_OPS) {
