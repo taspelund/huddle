@@ -686,6 +686,7 @@ impl<'a> Builder<'a> {
     }
 
     fn case_item(&mut self, scope: Scope) -> Parsed<Item> {
+        let start = self.pos;
         let mut label = Vec::new();
         if self.at("default") {
             label.push(self.bump());
@@ -712,6 +713,10 @@ impl<'a> Builder<'a> {
         }
         if self.at(":") {
             label.push(self.bump());
+        } else if self.macro_call_ends(start, self.pos) {
+            // A macro call that stands for case items, as in
+            // `VECTOR_INCLUDE("items.sv").
+            return Ok(Item::Doc(self.d.cat(label)));
         } else if !self.t[self.pos - 1].is("default") {
             return Err(());
         }
