@@ -53,25 +53,23 @@ impl Token {
 }
 
 /// The token and comment stream that formatting must preserve: token texts
-/// and comment texts with white space normalized.
-pub fn fingerprint(tokens: &[Token]) -> Vec<String> {
-    let mut v = Vec::new();
-    let norm = |c: &Comment| {
-        c.lines.iter().map(|(_, l)| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+/// and comment texts with white space normalized. It is produced one
+/// element at a time, so that comparing two streams of a large file does
+/// not hold either in memory.
+pub fn fingerprint(tokens: &[Token]) -> impl Iterator<Item = String> + '_ {
+    let comment = |c: &Comment| {
+        let words: Vec<&str> = c.lines.iter().map(|(_, l)| l.trim()).filter(|l| !l.is_empty()).collect();
+        format!("c:{}", words.join(" "))
     };
-    for t in tokens {
-        for c in &t.leading {
-            v.push(format!("c:{}", norm(c)));
-        }
-        if t.ci && t.kind == Kind::Keyword {
-            v.push(format!("t:{}", t.text.to_ascii_lowercase()));
+    tokens.iter().flat_map(move |t| {
+        let text = if t.ci && t.kind == Kind::Keyword {
+            format!("t:{}", t.text.to_ascii_lowercase())
         } else {
-            v.push(format!("t:{}", t.text));
-        }
-        for c in &t.trailing {
-            v.push(format!("c:{}", norm(c)));
-        }
-    }
-    v
+            format!("t:{}", t.text)
+        };
+        let leading = t.leading.iter().map(comment);
+        let trailing = t.trailing.iter().map(comment);
+        leading.chain(std::iter::once(text)).chain(trailing)
+    })
 }
 

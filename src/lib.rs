@@ -109,11 +109,15 @@ fn format_here(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> 
 
 fn format_lf(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
     let tokens = lex(src, lang, cfg).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
-    let built = build::build(src, &tokens, cfg, lang);
-    let text = finish(&built.doc, &built.items, cfg);
+    // The doc goes out of scope before the output is lexed, so that a large
+    // file never holds the doc and both token lists at once.
+    let (text, warnings) = {
+        let built = build::build(src, &tokens, cfg, lang);
+        (finish(&built.doc, &built.items, cfg), built.warnings)
+    };
     let out_tokens = lex(&text, lang, cfg).map_err(|e| Error::Changed { detail: e.msg })?;
-    check_same(&token::fingerprint(&tokens), &token::fingerprint(&out_tokens))?;
-    Ok(Formatted { text, warnings: built.warnings })
+    check_same(token::fingerprint(&tokens), token::fingerprint(&out_tokens))?;
+    Ok(Formatted { text, warnings })
 }
 
 /// Lexes with the keywords of `lang`. The input and the output of `format`
@@ -147,13 +151,21 @@ fn finish(doc: &doc::Doc, items: &[doc::DocId], cfg: &Config) -> String {
     text
 }
 
-fn check_same(a: &[String], b: &[String]) -> Result<(), Error> {
-    if a == b {
-        return Ok(());
+/// Compares the fingerprints of the input and the output, and describes
+/// the first difference.
+fn check_same(mut a: impl Iterator<Item = String>, mut b: impl Iterator<Item = String>) -> Result<(), Error> {
+    let mut i = 0;
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ok(()),
+            (x, y) if x == y => i += 1,
+            (x, y) => {
+                let show = |v: Option<String>| v.unwrap_or_else(|| "<end>".into());
+                let detail = format!("element {i}: {:?} became {:?}", show(x), show(y));
+                return Err(Error::Changed { detail });
+            }
+        }
     }
-    let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-    let show = |v: &[String]| v.get(i).cloned().unwrap_or_else(|| "<end>".into());
-    Err(Error::Changed { detail: format!("element {i}: {:?} became {:?}", show(a), show(b)) })
 }
 
 #[cfg(test)]
