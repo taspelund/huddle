@@ -981,14 +981,19 @@ impl<'a> Builder<'a> {
         }
         // An implication, whose right side is a constraint or a set of
         // them, binds looser than any operator of an expression on its left.
+        let start = self.pos;
         let e = self.binary(IMPLICATION_PREC + 1)?;
         v.push(self.edoc(e));
         if v.len() == 1 && self.at("->") {
             v.push(self.sp());
             v.push(self.bump());
             v.push(self.body(Scope::Constraint)?);
-        } else {
-            v.push(self.expect(";")?);
+        } else if self.at(";") {
+            v.push(self.bump());
+        } else if !self.macro_call_ends(start, self.pos) {
+            // A macro call, such as `DV_COMMON_CLK_CONSTRAINT(f), may stand
+            // for a constraint, with no semicolon after it.
+            return Err(());
         }
         Ok(self.d.cat(v))
     }
