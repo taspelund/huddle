@@ -1,7 +1,7 @@
 //! VHDL front end: parses design units, declarations and statements into a
 //! Doc, sharing lists, alignment, comments and fallback with SystemVerilog.
 
-use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR};
+use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR, RowKind};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -473,7 +473,7 @@ impl<'a> P<'a> {
         let next = self.d.nest(self.cont, next);
         let next = self.d.cost(1, next);
         let ty = self.d.alt(ty, next);
-        Ok(Out::Row("decl", vec![Some(kw), Some(names), Some(colon), Some(ty)]))
+        Ok(Out::Row(RowKind::Decl, vec![Some(kw), Some(names), Some(colon), Some(ty)]))
     }
 
     /// `type t is (A, B);`, `type r is record ... end record;`, other type
@@ -554,7 +554,7 @@ impl<'a> P<'a> {
         let ty = self.subtype()?;
         let semi = self.expect(";")?;
         let ty = self.d.cat(vec![ty, semi]);
-        Ok(Out::Row("field", vec![Some(names), Some(colon), Some(ty)]))
+        Ok(Out::Row(RowKind::Field, vec![Some(names), Some(colon), Some(ty)]))
     }
 
     /// `[pure|impure] function f (params) return t [is ... end];` and
@@ -773,7 +773,7 @@ impl<'a> P<'a> {
         }
         let semi = self.expect(";")?;
         let entries: Vec<Entry> =
-            rows.iter().zip(&firsts).map(|(r, f)| Entry { first: *f, out: Out::Row("sel", r.clone()) }).collect();
+            rows.iter().zip(&firsts).map(|(r, f)| Entry { first: *f, out: Out::Row(RowKind::Selected, r.clone()) }).collect();
         let aligned = self.finish_entries(&entries);
         let mut vert = Vec::new();
         let mut flat = vec![head];
@@ -806,7 +806,7 @@ impl<'a> P<'a> {
             let rhs = self.conditional(op)?;
             let semi = self.expect(";")?;
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Out::Row("assign", vec![Some(target), Some(rest)]));
+            return Ok(Out::Row(RowKind::Assign, vec![Some(target), Some(rest)]));
         }
         let semi = self.expect(";")?;
         Ok(Out::Doc(self.d.cat(vec![target, semi])))
@@ -953,11 +953,11 @@ impl<'a> P<'a> {
             let single = stmts.len() == 1 && self.t[stmts[0].first].leading.is_empty();
             if single {
                 let stmt = match stmts.into_iter().next().unwrap().out {
-                    Out::Row("assign", cells) => {
+                    Out::Row(RowKind::Assign, cells) => {
                         // `when x => a <= b;` aligns at `=>` and at `<=`.
                         let s = self.sp();
                         let lhs = self.d.cat(vec![arrow, s, cells[0].unwrap()]);
-                        entries.push(Entry { first, out: Out::Row("when", vec![Some(label), Some(lhs), cells[1]]) });
+                        entries.push(Entry { first, out: Out::Row(RowKind::When, vec![Some(label), Some(lhs), cells[1]]) });
                         continue;
                     }
                     Out::Doc(d) => d,
@@ -971,7 +971,7 @@ impl<'a> P<'a> {
                 let flat = self.d.cat(vec![s, flat]);
                 let body = self.d.alt(flat, next);
                 let body = self.d.cat(vec![arrow, body]);
-                entries.push(Entry { first, out: Out::Row("when", vec![Some(label), Some(body)]) });
+                entries.push(Entry { first, out: Out::Row(RowKind::When, vec![Some(label), Some(body)]) });
             } else {
                 let body = self.assemble(&stmts, false);
                 let body = self.nest_block(body);

@@ -2,7 +2,7 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR};
+use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR, RowKind};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -448,11 +448,11 @@ impl<'a> P<'a> {
         }
         let stmt = match self.item(ctx) {
             // `x: a = b;` aligns at the label and at `=`.
-            Out::Row("assign", cells) => return Ok(Out::Row("case", vec![Some(label), cells[0], cells[1]])),
+            Out::Row(RowKind::Assign, cells) => return Ok(Out::Row(RowKind::Case, vec![Some(label), cells[0], cells[1]])),
             Out::Doc(d) => d,
             Out::Row(_, cells) => self.join_row(&cells),
         };
-        Ok(Out::Row("case", vec![Some(label), Some(stmt)]))
+        Ok(Out::Row(RowKind::Case, vec![Some(label), Some(stmt)]))
     }
 
     fn for_stmt(&mut self, ctx: Ctx) -> PR<DocId> {
@@ -623,7 +623,7 @@ impl<'a> P<'a> {
             let rhs = self.rhs(op)?;
             let semi = self.expect(";")?;
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Out::Row("assign", vec![Some(lhs), Some(rest)]));
+            return Ok(Out::Row(RowKind::Assign, vec![Some(lhs), Some(rest)]));
         }
         let mut v = vec![lhs];
         if self.at("++") || self.at("--") {
@@ -671,7 +671,7 @@ impl<'a> P<'a> {
         if assigns.len() == 1 {
             let (lhs, rhs) = assigns[0];
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Out::Row("cont_assign", vec![Some(kw), Some(lhs), Some(rest)]));
+            return Ok(Out::Row(RowKind::ContAssign, vec![Some(kw), Some(lhs), Some(rest)]));
         }
         let mut v = vec![kw];
         let mut inner = Vec::new();
@@ -878,7 +878,7 @@ impl<'a> P<'a> {
             v.push(semi);
             cells.push(Some(self.d.cat(v)));
         }
-        Ok(Out::Row("decl", cells))
+        Ok(Out::Row(RowKind::Decl, cells))
     }
 
     fn param_decl(&mut self) -> PR<Out> {
@@ -900,7 +900,7 @@ impl<'a> P<'a> {
             let (name, value, _) = decls[0];
             cells.push(Some(name));
             cells.push(Some(self.d.cat(vec![value.unwrap(), semi])));
-            return Ok(Out::Row("param", cells));
+            return Ok(Out::Row(RowKind::Param, cells));
         }
         let mut v = Vec::new();
         for (k, (name, value, comma)) in decls.into_iter().enumerate() {
@@ -918,7 +918,7 @@ impl<'a> P<'a> {
         }
         v.push(semi);
         cells.push(Some(self.d.cat(v)));
-        Ok(Out::Row("param", cells))
+        Ok(Out::Row(RowKind::Param, cells))
     }
 
     fn typedef(&mut self) -> PR<Out> {
@@ -940,7 +940,7 @@ impl<'a> P<'a> {
         }
         n.push(self.expect(";")?);
         let name = self.d.cat(n);
-        Ok(Out::Row("typedef", vec![Some(kw), ty, Some(name)]))
+        Ok(Out::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
     }
 
     fn import(&mut self) -> PR<DocId> {

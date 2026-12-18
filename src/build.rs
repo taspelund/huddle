@@ -52,7 +52,37 @@ pub(crate) enum Ctx {
 /// with similar rows next to it. The last cell is never padded.
 pub(crate) enum Out {
     Doc(DocId),
-    Row(&'static str, Vec<Option<DocId>>),
+    Row(RowKind, Vec<Option<DocId>>),
+}
+
+/// What a row holds. Neighboring rows align into columns only when they
+/// have the same kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    /// `lhs = rhs;` in either language. Case items whose statement is an
+    /// assignment take its cells, so they align at the operator too.
+    Assign,
+    /// `assign lhs = rhs;`
+    ContAssign,
+    /// A data or signal declaration.
+    Decl,
+    /// `parameter` or `localparam`.
+    Param,
+    /// `typedef`.
+    Typedef,
+    /// A SystemVerilog case item.
+    Case,
+    /// A VHDL `when` alternative of a case statement.
+    When,
+    /// A VHDL record field.
+    Field,
+    /// A VHDL selected assignment alternative: `value when choice,`.
+    Selected,
+    /// An element of a list, such as a port or an argument.
+    ListItem,
+    /// An element of a list that has named connections (`.a(x)`). Its cells
+    /// join without a space unless padded.
+    Connection,
 }
 
 pub(crate) struct Entry {
@@ -359,7 +389,7 @@ impl<'a> P<'a> {
                             Out::Doc(_) => unreachable!(),
                         })
                         .collect();
-                    for (k, d) in self.align_rows(&rows, *kind == "conn").into_iter().enumerate() {
+                    for (k, d) in self.align_rows(&rows, *kind == RowKind::Connection).into_iter().enumerate() {
                         docs[i + k] = d;
                     }
                     i = j;
@@ -444,7 +474,7 @@ impl<'a> P<'a> {
         // Vertical layout, aligned in runs separated by blank lines.
         let entries: Vec<Entry> =
             {
-                let kind = if items.iter().any(|it| it.tight) { "conn" } else { "item" };
+                let kind = if items.iter().any(|it| it.tight) { RowKind::Connection } else { RowKind::ListItem };
                 items.iter().map(|it| Entry { first: it.first, out: Out::Row(kind, it.cells.clone()) }).collect()
             };
         let aligned = self.finish_entries_in(&entries, false);
