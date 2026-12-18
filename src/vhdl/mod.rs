@@ -818,6 +818,7 @@ impl<'a> P<'a> {
     /// next one, with `when ... else` alternatives each able to start a
     /// line.
     fn conditional(&mut self, op: DocId) -> PR<DocId> {
+        let start = self.pos;
         let mut mech = Vec::new();
         while self.at("transport") || self.at("inertial") || self.at("reject") || self.at("force") || self.at("release") {
             mech.push(self.bump());
@@ -855,7 +856,7 @@ impl<'a> P<'a> {
         let rest = self.d.cat(rest);
         v.push(self.d.nest(self.cont, rest));
         let rhs = self.d.cat(v);
-        Ok(self.after_op(op, rhs))
+        Ok(self.after_op(op, rhs, start))
     }
 
     /// `a after 1 ns, b after 2 ns` or `unaffected`.
@@ -1020,9 +1021,10 @@ impl<'a> P<'a> {
     // --- Expressions --------------------------------------------------------
 
     fn rhs_v(&mut self, op: DocId) -> PR<DocId> {
+        let start = self.pos;
         let e = self.vexpr()?;
         let e = self.operand(e);
-        Ok(self.after_op(op, e))
+        Ok(self.after_op(op, e, start))
     }
 
     fn vexpr(&mut self) -> PR<E> {

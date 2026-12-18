@@ -704,20 +704,26 @@ impl<'a> P<'a> {
     /// (`=`, `<=`, `:=`). The right side stays on the operator's line, or
     /// moves to the next line at continuation indent for a cost of half a
     /// line. It moves when that avoids overflow, or when the layout with
-    /// the move has fewer lines in total; a tie keeps it on the line.
+    /// the move has fewer lines in total; a tie keeps it on the line. It
+    /// always moves when it starts with a comment on its own line, so that
+    /// the comment gets the continuation indent too. `start` is the index of
+    /// the right side's first token.
     ///
     /// Called by:
     /// - SystemVerilog assignments and declarations (`sv::rhs`)
     /// - VHDL initializers (`vhdl::rhs_v`)
     /// - VHDL signal and variable assignments (`vhdl::conditional`)
-    pub(crate) fn after_op(&mut self, op: DocId, rhs: DocId) -> DocId {
-        let s = self.sp();
-        let same = self.d.cat(vec![op, s, rhs]);
+    pub(crate) fn after_op(&mut self, op: DocId, rhs: DocId, start: usize) -> DocId {
         let b = self.d.brk();
         let inner = self.d.cat(vec![b, rhs]);
         let nested = self.d.nest(self.cont, inner);
         let next = self.d.cat(vec![op, nested]);
+        if self.t[start].leading.first().is_some_and(|c| c.own_line) {
+            return next;
+        }
         let next = self.d.cost(1, next);
+        let s = self.sp();
+        let same = self.d.cat(vec![op, s, rhs]);
         self.d.alt(same, next)
     }
 

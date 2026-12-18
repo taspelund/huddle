@@ -595,6 +595,7 @@ impl<'a> P<'a> {
 
     /// `lhs = rhs;` with the right side on the same line or the next one.
     fn rhs(&mut self, op: DocId) -> PR<DocId> {
+        let start = self.pos;
         let mut pre = Vec::new();
         if self.at("#") || self.at("@") {
             pre.push(self.timing()?);
@@ -604,7 +605,7 @@ impl<'a> P<'a> {
         let e = self.edoc(e);
         pre.push(e);
         let rhs = self.d.cat(pre);
-        Ok(self.after_op(op, rhs))
+        Ok(self.after_op(op, rhs, start))
     }
 
     fn expr_stmt(&mut self) -> PR<Out> {

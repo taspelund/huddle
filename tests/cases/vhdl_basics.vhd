@@ -52,4 +52,8 @@ begin
         z <= d;
     end case;
   end process decode;
+
+  masked <=
+    -- only the low bits are valid here
+    data and mask;
 end architecture rtl;

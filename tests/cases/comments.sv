@@ -22,5 +22,9 @@ module m (
       default: y = 0; // fallback
     endcase
   end
+
+  assign masked =
+    // only the low bits are valid here
+    data & mask;
 endmodule
 // end of file
