@@ -727,14 +727,7 @@ impl<'a> Builder<'a> {
         let mut maps = Vec::new();
         for kw in ["generic", "port"] {
             if self.at(kw) {
-                let k = self.bump();
-                let s = self.sp();
-                let m = self.expect("map")?;
-                let s2 = self.sp();
-                let open = self.expect("(")?;
-                let open = self.d.cat(vec![k, s, m, s2, open]);
-                let items = self.assoc_items()?;
-                let list = self.list(open, items, ")", self.cfg.instance_connections, false)?;
+                let list = self.map_aspect()?;
                 let b = self.d.brk();
                 maps.push(self.d.cat(vec![b, list]));
             }
@@ -748,6 +741,18 @@ impl<'a> Builder<'a> {
         head.push(maps);
         head.push(semi);
         Ok(self.d.cat(head))
+    }
+
+    /// `generic map (...)` or `port map (...)`.
+    fn map_aspect(&mut self) -> Parsed<DocId> {
+        let k = self.bump();
+        let s = self.sp();
+        let m = self.expect("map")?;
+        let s2 = self.sp();
+        let open = self.expect("(")?;
+        let open = self.d.cat(vec![k, s, m, s2, open]);
+        let items = self.assoc_items()?;
+        self.list(open, items, ")", self.cfg.instance_connections, false)
     }
 
     /// `with sel select y <= a when "00", b when others;`
