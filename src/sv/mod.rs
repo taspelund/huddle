@@ -32,6 +32,8 @@ fn closes(s: &str) -> bool {
 pub(crate) const ADDITIVE_PREC: u8 = 19;
 /// The precedence of a cycle delay between sequences, `a ##1 b`.
 const DELAY_PREC: u8 = 9;
+/// The precedence of `->` and `<->`.
+const IMPLICATION_PREC: u8 = 10;
 
 /// The precedence of the binary operator at `t`, from IEEE 1800 tables
 /// 11-2 (expressions) and 16-3 (sequences and properties), which binds
@@ -51,7 +53,7 @@ fn bin_prec(t: &Token, property: bool) -> Option<u8> {
         "within" if property => 7,
         "throughout" if property => 8,
         "##" => DELAY_PREC,
-        "->" | "<->" => 10,
+        "->" | "<->" => IMPLICATION_PREC,
         "||" => 11,
         "&&" => 12,
         "|" => 13,
@@ -79,6 +81,9 @@ impl<'a> Builder<'a> {
     // --- Items and statements ---------------------------------------------
 
     pub(crate) fn sv_item(&mut self, scope: Scope) -> Parsed<Item> {
+        if scope == Scope::Constraint {
+            return self.constraint_item().map(Item::Doc);
+        }
         let t = self.cur();
         // A statement label, as in `a1: assert property (p);`.
         if t.kind == Kind::Ident && self.nth(1).is(":") {
@@ -160,6 +165,7 @@ impl<'a> Builder<'a> {
                     return Ok(Item::Doc(self.d.cat(v)));
                 }
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
+                "constraint" => return self.constraint_decl(Vec::new()).map(Item::Doc),
                 "return" => {
                     let kw = self.bump();
                     let mut v = vec![kw];
@@ -209,13 +215,18 @@ impl<'a> Builder<'a> {
                 while self.nth(k).kind == Kind::Keyword && METHOD_QUALIFIERS.contains(&self.nth(k).text.as_str()) {
                     k += 1;
                 }
-                if matches!(self.nth(k).text.as_str(), "function" | "task" | "class") {
+                if matches!(self.nth(k).text.as_str(), "function" | "task" | "class" | "constraint") {
                     let mut quals = Vec::new();
                     for _ in 0..k {
                         quals.push(self.bump());
                         quals.push(self.sp());
                     }
-                    return if self.at("class") { self.class(quals) } else { self.subroutine(quals) }.map(Item::Doc);
+                    return match self.cur().text.as_str() {
+                        "class" => self.class(quals),
+                        "constraint" => self.constraint_decl(quals),
+                        _ => self.subroutine(quals),
+                    }
+                    .map(Item::Doc);
                 }
             }
             if self.starts_decl() {
@@ -321,9 +332,14 @@ impl<'a> Builder<'a> {
             && self.t[i + 1].kind == Kind::Op
     }
 
-    /// `begin [: label] ... end [: label]` or `fork ... join`.
+    /// `begin [: label] ... end [: label]`, `fork ... join`, or a set of
+    /// constraints in braces.
     fn block(&mut self, scope: Scope) -> Parsed<DocId> {
-        let ends: &[&str] = if self.at("fork") { &["join", "join_any", "join_none"] } else { &["end"] };
+        let ends: &[&str] = match self.cur().text.as_str() {
+            "fork" => &["join", "join_any", "join_none"],
+            "{" => &["}"],
+            _ => &["end"],
+        };
         let mut head = vec![self.bump()];
         if self.at(":") {
             head.push(self.sp());
@@ -364,7 +380,7 @@ impl<'a> Builder<'a> {
     /// otherwise on the next line.
     fn body(&mut self, scope: Scope) -> Parsed<DocId> {
         let s = self.sp();
-        if self.at("begin") || self.at("fork") {
+        if self.at("begin") || self.at("fork") || self.at_constraint_set(scope) {
             let b = self.block(scope)?;
             return Ok(self.d.cat(vec![s, b]));
         }
@@ -401,7 +417,7 @@ impl<'a> Builder<'a> {
         v.push(self.expect("if")?);
         v.push(self.sp());
         v.push(self.paren_expr()?);
-        let then_block = self.at("begin");
+        let then_block = self.at("begin") || self.at_constraint_set(scope);
         v.push(self.body(scope)?);
         if self.at("else") {
             let ends_line = self.t[self.pos - 1].trailing.is_empty();
@@ -834,6 +850,143 @@ impl<'a> Builder<'a> {
         let b = self.d.brk();
         let head = self.d.cat(head);
         Ok(self.d.cat(vec![head, nested, b, end, label]))
+    }
+
+    /// `constraint name { ... }`, or its prototype, `constraint name;`.
+    /// `quals` holds qualifiers such as `static` or `extern`.
+    fn constraint_decl(&mut self, mut v: Vec<DocId>) -> Parsed<DocId> {
+        v.push(self.bump());
+        v.push(self.sp());
+        v.push(self.ident()?);
+        // `constraint cls::name { ... }` defines an extern constraint.
+        while self.at("::") {
+            v.push(self.bump());
+            v.push(self.ident()?);
+        }
+        if self.at(";") {
+            v.push(self.bump());
+        } else {
+            v.push(self.sp());
+            v.push(self.block(Scope::Constraint)?);
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// Whether a constraint set in braces starts here: `{ a < b; }`, as
+    /// opposed to a concatenation, which holds no `;` and no `if` or
+    /// `foreach`.
+    fn at_constraint_set(&self, scope: Scope) -> bool {
+        if scope != Scope::Constraint || !self.at("{") {
+            return false;
+        }
+        let end = self.skip_group(self.pos);
+        let mut i = self.pos + 1;
+        while i + 1 < end {
+            let t = &self.t[i];
+            if t.is(";") || t.is("if") || t.is("foreach") {
+                return true;
+            }
+            i = if matches!(t.text.as_str(), "(" | "[" | "{" | "'{") && t.kind == Kind::Op { self.skip_group(i) } else { i + 1 };
+        }
+        false
+    }
+
+    /// One item of a constraint block (IEEE 1800 18.5): an expression,
+    /// `a -> b`, `if`, `foreach`, `solve a before b`, `soft a == b`,
+    /// `disable soft a` or `unique {a, b}`.
+    fn constraint_item(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        match self.cur().text.as_str() {
+            "if" => return self.if_stmt(Scope::Constraint),
+            "foreach" => return self.loop_stmt(Scope::Constraint),
+            "solve" => {
+                v.push(self.bump());
+                v.push(self.sp());
+                self.expr_list(&mut v)?;
+                v.push(self.sp());
+                v.push(self.expect("before")?);
+                v.push(self.sp());
+                self.expr_list(&mut v)?;
+                v.push(self.expect(";")?);
+                return Ok(self.d.cat(v));
+            }
+            "soft" => {
+                v.push(self.bump());
+                v.push(self.sp());
+            }
+            "disable" => {
+                v.push(self.bump());
+                v.push(self.sp());
+                v.push(self.expect("soft")?);
+                v.push(self.sp());
+            }
+            "unique" => {
+                v.push(self.bump());
+                v.push(self.sp());
+                if !self.at("{") {
+                    return Err(());
+                }
+                v.push(self.concat()?);
+                v.push(self.expect(";")?);
+                return Ok(self.d.cat(v));
+            }
+            _ => {}
+        }
+        // An implication, whose right side is a constraint or a set of
+        // them, binds looser than any operator of an expression on its left.
+        let e = self.binary(IMPLICATION_PREC + 1)?;
+        v.push(self.edoc(e));
+        if v.len() == 1 && self.at("->") {
+            v.push(self.sp());
+            v.push(self.bump());
+            v.push(self.body(Scope::Constraint)?);
+        } else {
+            v.push(self.expect(";")?);
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// `e1, e2, ...` for `solve ... before ...`.
+    fn expr_list(&mut self, v: &mut Vec<DocId>) -> Parsed<()> {
+        loop {
+            let e = self.expr()?;
+            v.push(self.edoc(e));
+            if !self.at(",") {
+                return Ok(());
+            }
+            v.push(self.bump());
+            v.push(self.sp());
+        }
+    }
+
+    /// The weighted values after `dist`: `{0 := 1, [1:5] :/ 4, default :/ 1}`.
+    fn dist_list(&mut self) -> Parsed<DocId> {
+        let open = self.expect("{")?;
+        let mut items = Vec::new();
+        while !self.at("}") && !self.at_eof() {
+            let first = self.begin_item();
+            let value = if self.at("[") {
+                self.select()?
+            } else {
+                let e = self.expr()?;
+                self.edoc(e)
+            };
+            let mut v = vec![value];
+            // `:=` and `:/` lex as two tokens each.
+            if self.at(":") && (self.nth(1).is("=") || self.nth(1).is("/")) {
+                v.push(self.sp());
+                let colon = self.bump();
+                let weight = self.bump();
+                v.push(self.d.cat(vec![colon, weight]));
+                v.push(self.sp());
+                let e = self.expr()?;
+                v.push(self.edoc(e));
+            }
+            let mut cells = vec![Some(self.d.cat(v))];
+            self.list_comma(&mut cells, "}")?;
+            items.push(ListItem { first, cells, tight: false });
+        }
+        self.list(open, items, "}", ListStyle::Auto, true)
     }
 
     /// A clocking skew: an edge, a delay, or both, as in `negedge`, `#1`,
@@ -1706,7 +1859,10 @@ impl<'a> Builder<'a> {
                 break;
             }
             let op = if p == DELAY_PREC { self.cycle_delay()? } else { self.op() };
-            let rhs = if self.t[self.pos - 1].is("inside") || self.t[self.pos - 1].is("dist") {
+            let rhs = if self.t[self.pos - 1].is("dist") {
+                let c = self.first_printed_char(self.pos);
+                Expr::Primary(self.dist_list()?, c)
+            } else if self.t[self.pos - 1].is("inside") {
                 self.unary()?
             } else {
                 self.binary(p + 1)?
@@ -1754,7 +1910,24 @@ impl<'a> Builder<'a> {
 
     fn postfix(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.primary()?];
+        let mut randomize = self.t[self.pos - 1].text == "randomize";
         loop {
+            // `randomize() with { ... }`, which may name the variables it
+            // constrains: `with (a, b) { ... }`.
+            if randomize && self.at("with") {
+                v.push(self.sp());
+                v.push(self.bump());
+                v.push(self.sp());
+                if self.at("(") {
+                    v.push(self.call_args()?);
+                    v.push(self.sp());
+                }
+                if !self.at("{") {
+                    return Err(());
+                }
+                v.push(self.block(Scope::Constraint)?);
+                break;
+            }
             // A repetition: `[*3]`, `[*1:$]`, `[*]`, `[+]`, `[->2]`, `[=1]`.
             if self.at("[") && self.nth(1).kind == Kind::Op && matches!(self.nth(1).text.as_str(), "*" | "+" | "->" | "=") {
                 let mut r = vec![self.bump(), self.bump()];
@@ -1768,13 +1941,17 @@ impl<'a> Builder<'a> {
             } else if self.at(".") && (self.nth(1).kind == Kind::Ident || self.nth(1).is("new")) {
                 v.push(self.bump());
                 v.push(self.bump());
+                randomize = self.t[self.pos - 1].text == "randomize";
+                continue;
             } else if self.at("(") && (self.t[self.pos - 1].kind == Kind::Ident || self.t[self.pos - 1].is("new")) {
                 v.push(self.call_args()?);
+                continue;
             } else if (self.at("++") || self.at("--")) && !self.nth(1).is("(") && self.nth(1).kind != Kind::Ident {
                 v.push(self.bump());
             } else {
                 break;
             }
+            randomize = false;
         }
         Ok(self.d.cat(v))
     }

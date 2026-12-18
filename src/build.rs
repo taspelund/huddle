@@ -52,6 +52,9 @@ pub(crate) enum Scope {
     Module,
     /// Procedural statements (and block-level declarations).
     Stmt,
+    /// The items of a constraint block, `constraint c { ... }` or
+    /// `randomize() with { ... }`.
+    Constraint,
 }
 
 /// A parsed item: a finished doc, or a row of cells that can be aligned
