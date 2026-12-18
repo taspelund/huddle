@@ -196,6 +196,13 @@ impl<'a> Builder<'a> {
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "constraint" => return self.constraint_decl(Vec::new()).map(Item::Doc),
                 "covergroup" => return self.covergroup().map(Item::Doc),
+                "and" | "nand" | "or" | "nor" | "xor" | "xnor" | "buf" | "not" | "bufif0" | "bufif1"
+                | "notif0" | "notif1" | "nmos" | "pmos" | "rnmos" | "rpmos" | "cmos" | "rcmos" | "tran"
+                | "rtran" | "tranif0" | "tranif1" | "rtranif0" | "rtranif1" | "pullup" | "pulldown"
+                    if scope == Scope::Module =>
+                {
+                    return self.gate_instances().map(Item::Doc);
+                }
                 "coverpoint" | "cross" => return self.cover_point().map(Item::Doc),
                 "wildcard" | "bins" | "illegal_bins" | "ignore_bins" => return self.bins().map(Item::Doc),
                 // `bind target [: inst, ...] mod_type inst (...);` instantiates
@@ -1249,15 +1256,61 @@ impl<'a> Builder<'a> {
         Ok(Item::Doc(self.d.cat(v)))
     }
 
+    /// The instances of a gate primitive: `and g1 (o, a, b), g2 (p, c, d);`,
+    /// with an optional strength and delay after the gate, and optional
+    /// names: `bufif0 (weak0, strong1) #2 (o, a, en);`.
+    fn gate_instances(&mut self) -> Parsed<DocId> {
+        let mut v = vec![self.bump()];
+        if self.at("(") && self.nth(1).kind == Kind::Keyword {
+            v.push(self.sp());
+            v.push(self.drive_strength()?);
+        }
+        if self.at("#") {
+            v.push(self.sp());
+            // `#(rise, fall)` takes several delays.
+            if self.nth(1).is("(") {
+                let h = self.bump();
+                let args = self.call_args()?;
+                v.push(self.d.cat(vec![h, args]));
+            } else {
+                v.push(self.timing()?);
+            }
+        }
+        loop {
+            v.push(self.sp());
+            if self.cur().kind == Kind::Ident {
+                v.push(self.bump());
+                if let Some(d) = self.dims()? {
+                    v.push(self.sp());
+                    v.push(d);
+                }
+                v.push(self.sp());
+            }
+            if !self.at("(") {
+                return Err(());
+            }
+            v.push(self.call_args()?);
+            if !self.at(",") {
+                break;
+            }
+            v.push(self.bump());
+        }
+        v.push(self.expect(";")?);
+        Ok(self.d.cat(v))
+    }
+
     /// A drive strength: `(weak0, weak1)`, `(strong0, pull1)`, `(highz1, supply0)`.
     fn drive_strength(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.bump(), self.bump()];
-        v.push(self.expect(",")?);
-        v.push(self.sp());
-        if self.cur().kind != Kind::Keyword {
-            return Err(());
+        // A pull gate takes one strength: `pullup (weak1) p (o);`.
+        if self.at(",") {
+            v.push(self.bump());
+            v.push(self.sp());
+            if self.cur().kind != Kind::Keyword {
+                return Err(());
+            }
+            v.push(self.bump());
         }
-        v.push(self.bump());
         v.push(self.expect(")")?);
         Ok(self.d.cat(v))
     }
