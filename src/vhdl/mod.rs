@@ -96,7 +96,7 @@ impl<'a> Builder<'a> {
             "generic" | "port" if self.nth(1).is("(") => self.interface_clause().map(Item::Doc),
             // In a block header.
             "generic" | "port" if self.nth(1).is("map") => {
-                let list = self.map_aspect()?;
+                let list = self.map_aspect(self.cfg.instance_connections)?;
                 let semi = self.expect(";")?;
                 Ok(Item::Doc(self.d.cat(vec![list, semi])))
             }
@@ -382,6 +382,13 @@ impl<'a> Builder<'a> {
     /// `[class] a, b : [mode] subtype [:= default]` with its `;`.
     fn interface_item(&mut self) -> Parsed<ListItem> {
         let first = self.begin_item();
+        let w = lower(self.cur());
+        if matches!(w.as_str(), "type" | "function" | "procedure" | "pure" | "impure" | "package") {
+            let generic = self.generic_item()?;
+            let mut cells = vec![Some(generic)];
+            self.list_sep(&mut cells, ";", ")")?;
+            return Ok(ListItem { first, cells, tight: false });
+        }
         let mut names = Vec::new();
         if self.cur().kind == Kind::Keyword && OBJECT_CLASSES.contains(&lower(self.cur()).as_str()) {
             names.push(self.bump());
@@ -758,7 +765,7 @@ impl<'a> Builder<'a> {
         let mut maps = Vec::new();
         for kw in ["generic", "port"] {
             if self.at(kw) {
-                let list = self.map_aspect()?;
+                let list = self.map_aspect(self.cfg.instance_connections)?;
                 let b = self.d.brk();
                 maps.push(self.d.cat(vec![b, list]));
             }
@@ -774,8 +781,55 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(head))
     }
 
-    /// `generic map (...)` or `port map (...)`.
-    fn map_aspect(&mut self) -> Parsed<DocId> {
+    /// A VHDL-2008 generic that is not a constant: `type T [is ...]`, a
+    /// subprogram `[is <> | is name]`, or `package p is new name generic
+    /// map (...)`.
+    fn generic_item(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        match lower(self.cur()).as_str() {
+            "type" => {
+                v.push(self.bump());
+                v.push(self.sp());
+                v.push(self.ident()?);
+            }
+            "package" => {
+                v.push(self.bump());
+                v.push(self.sp());
+                v.push(self.ident()?);
+                v.push(self.sp());
+                v.push(self.expect("is")?);
+                v.push(self.sp());
+                v.push(self.expect("new")?);
+                v.push(self.sp());
+                v.push(self.selected_name()?);
+                v.push(self.sp());
+                if !self.at("generic") {
+                    return Err(());
+                }
+                v.push(self.map_aspect(ListStyle::Auto)?);
+                return Ok(self.d.cat(v));
+            }
+            _ => v.push(self.subprogram_spec()?),
+        }
+        // `is private`, `is <>`, `is range <>`, `is default_f`, and the like.
+        if self.at("is") {
+            v.push(self.sp());
+            v.push(self.bump());
+            while !self.at(";") && !self.at(")") && !self.at_eof() {
+                v.push(self.sp());
+                if self.cur().kind == Kind::Keyword {
+                    v.push(self.bump());
+                } else {
+                    let e = self.vexpr()?;
+                    v.push(self.edoc(e));
+                }
+            }
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// `generic map (...)` or `port map (...)`, laid out in `style`.
+    fn map_aspect(&mut self, style: ListStyle) -> Parsed<DocId> {
         let k = self.bump();
         let s = self.sp();
         let m = self.expect("map")?;
@@ -783,7 +837,7 @@ impl<'a> Builder<'a> {
         let open = self.expect("(")?;
         let open = self.d.cat(vec![k, s, m, s2, open]);
         let items = self.assoc_items()?;
-        self.list(open, items, ")", self.cfg.instance_connections, false)
+        self.list(open, items, ")", style, false)
     }
 
     /// `with sel select y <= a when "00", b when others;`
