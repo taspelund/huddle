@@ -1050,6 +1050,13 @@ impl<'a> Builder<'a> {
         if self.vhdl { crate::vhdl::opens_block(self.t, i) } else { crate::sv::opens_block(self.t, i) }
     }
 
+    /// Whether token `i` starts a line in the source, or follows a comment
+    /// that does.
+    pub(crate) fn starts_line(&self, i: usize) -> bool {
+        let t = &self.t[i];
+        t.leading.first().map_or(t.own_line, |c| c.own_line)
+    }
+
     /// Whether the tokens from `start` up to `end` are a macro call that
     /// ends its statement without a semicolon.
     pub(crate) fn macro_call_ends(&self, start: usize, end: usize) -> bool {
@@ -1061,9 +1068,7 @@ impl<'a> Builder<'a> {
         // and the next pass must read it the same way.
         let macro_call = self.t[start].kind == Kind::Macro && (last.kind == Kind::Macro || last.is(")"));
         let next = &self.t[end];
-        let ends_line = next.kind == Kind::Eof
-            || self.closes_block(end)
-            || next.leading.first().map_or(next.own_line, |c| c.own_line);
+        let ends_line = next.kind == Kind::Eof || self.closes_block(end) || self.starts_line(end);
         macro_call && ends_line
     }
 
