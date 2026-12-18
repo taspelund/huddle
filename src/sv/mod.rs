@@ -733,12 +733,18 @@ impl<'a> Builder<'a> {
             let nested = self.nest_block(inner);
             return Ok(Item::Doc(self.d.cat(vec![label, nested])));
         }
-        let stmt = match self.item(scope)? {
+        let is_if = self.at("if") || (self.at_any(&["unique", "unique0", "priority"]) && self.nth(1).is("if"));
+        let mut stmt = match self.item(scope)? {
             // `x: a = b;` aligns at the label and at `=`.
             Item::Row(RowKind::Assign, cells) => return Ok(Item::Row(RowKind::Case, vec![Some(label), cells[0], cells[1]])),
             Item::Doc(d) => d,
             Item::Row(_, cells) => self.join_row(&cells),
         };
+        // `x: if (c) a; else b;` puts `else` under `if`, where it cannot
+        // be read as the next case item.
+        if is_if {
+            stmt = self.d.align(stmt);
+        }
         Ok(Item::Row(RowKind::Case, vec![Some(label), Some(stmt)]))
     }
 
