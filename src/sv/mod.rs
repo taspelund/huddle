@@ -145,7 +145,7 @@ impl<'a> P<'a> {
                 }
             }
             if self.starts_decl() {
-                return self.decl(ctx);
+                return self.decl();
             }
             return Err(());
         }
@@ -170,7 +170,7 @@ impl<'a> P<'a> {
                 return self.instance().map(Out::Doc);
             }
             if self.looks_like_decl() {
-                return self.decl(ctx);
+                return self.decl();
             }
         }
         if ctx == Ctx::Stmt || t.kind == Kind::Macro || t.kind == Kind::SysIdent {
@@ -247,15 +247,6 @@ impl<'a> P<'a> {
             && self.t[i + 1].kind == Kind::Op
     }
 
-    /// Parses statements or items until one of the end keywords.
-    pub(crate) fn entries_until(&mut self, ctx: Ctx, ends: &[&str]) -> Vec<Entry> {
-        let mut v = Vec::new();
-        while !self.at_eof() && !self.at_any(ends) {
-            v.push(self.entry(ctx));
-        }
-        v
-    }
-
     /// `begin [: label] ... end [: label]` or `fork ... join`.
     fn block(&mut self, ctx: Ctx) -> PR<DocId> {
         let ends: &[&str] = if self.at("fork") { &["join", "join_any", "join_none"] } else { &["end"] };
@@ -267,7 +258,7 @@ impl<'a> P<'a> {
             head.push(self.ident()?);
         }
         let entries = self.entries_until(ctx, ends);
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let end_kw = self.cur().text.clone();
         if !ends.contains(&end_kw.as_str()) {
             return Err(());
@@ -383,7 +374,7 @@ impl<'a> P<'a> {
             };
             entries.push(Entry { first, out });
         }
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let (inner, end) = self.expect_close("endcase")?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
@@ -593,7 +584,7 @@ impl<'a> P<'a> {
     fn generate(&mut self) -> PR<DocId> {
         let kw = self.bump();
         let entries = self.entries_until(Ctx::Module, &["endgenerate"]);
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let (inner, end) = self.expect_close("endgenerate")?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
@@ -810,7 +801,7 @@ impl<'a> P<'a> {
         head.push(self.sp());
         head.push(self.expect("{")?);
         let entries = self.entries_until(Ctx::Stmt, &["}"]);
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let (inner, close) = self.expect_close("}")?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
@@ -837,7 +828,7 @@ impl<'a> P<'a> {
         Ok((name, None))
     }
 
-    fn decl(&mut self, _ctx: Ctx) -> PR<Out> {
+    fn decl(&mut self) -> PR<Out> {
         let dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
         let ty = self.type_cell()?;
         let mut decls = Vec::new();
@@ -1126,7 +1117,7 @@ impl<'a> P<'a> {
             return Ok(self.d.cat(head));
         }
         let entries = self.entries_until(Ctx::Stmt, &[end_kw]);
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let (inner, end) = self.expect_close(end_kw)?;
         let label = self.end_label()?;
         let inner = self.d.cat(vec![body, inner]);
@@ -1497,38 +1488,28 @@ impl<'a> P<'a> {
 
 }
 
-trait Opener {
-    fn is_keyword_opener(&self, toks: &[Token], i: usize) -> bool;
-}
-
-impl Opener for Token {
-    /// Keywords that open a block closed by an `end...` keyword.
-    fn is_keyword_opener(&self, toks: &[Token], i: usize) -> bool {
-        if self.kind != Kind::Keyword || !OPENERS.contains(&self.text.as_str()) {
-            return false;
-        }
-        let prev = if i > 0 { toks[i - 1].text.as_str() } else { "" };
-        match self.text.as_str() {
-            "fork" => !matches!(prev, "wait" | "disable"),
-            "function" | "task" => {
-                // Prototypes have no body: `extern`, `pure virtual`, and DPI
-                // `import "DPI-C" [context|pure] function ...`.
-                let back = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
-                let proto_word = |w: &str| matches!(w, "extern" | "import" | "export" | "pure");
-                !(proto_word(prev)
-                    || (prev == "virtual" && proto_word(back(2)))
-                    || (1..=3).any(|k| toks[i.saturating_sub(k)].kind == Kind::Str && proto_word(back(k + 1))))
-            }
-            "class" | "interface" => prev != "typedef" && prev != "virtual",
-            "property" | "sequence" => !matches!(prev, "assert" | "assume" | "cover" | "restrict" | "expect"),
-            _ => true,
-        }
-    }
-}
-
-
+/// Keywords that open a block closed by an `end...` keyword.
 pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
-    toks[i].is_keyword_opener(toks, i)
+    let tok = &toks[i];
+    if tok.kind != Kind::Keyword || !OPENERS.contains(&tok.text.as_str()) {
+        return false;
+    }
+    let prev = if i > 0 { toks[i - 1].text.as_str() } else { "" };
+    match tok.text.as_str() {
+        "fork" => !matches!(prev, "wait" | "disable"),
+        "function" | "task" => {
+            // Prototypes have no body: `extern`, `pure virtual`, and DPI
+            // `import "DPI-C" [context|pure] function ...`.
+            let back = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
+            let proto_word = |w: &str| matches!(w, "extern" | "import" | "export" | "pure");
+            !(proto_word(prev)
+                || (prev == "virtual" && proto_word(back(2)))
+                || (1..=3).any(|k| toks[i.saturating_sub(k)].kind == Kind::Str && proto_word(back(k + 1))))
+        }
+        "class" | "interface" => prev != "typedef" && prev != "virtual",
+        "property" | "sequence" => !matches!(prev, "assert" | "assume" | "cover" | "restrict" | "expect"),
+        _ => true,
+    }
 }
 
 pub(crate) fn closes_block(toks: &[Token], i: usize) -> bool {

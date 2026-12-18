@@ -401,7 +401,7 @@ impl<'a> P<'a> {
 
     /// Joins block entries, each on its own line, keeping blank lines and
     /// the comments in front of each entry.
-    pub(crate) fn assemble(&mut self, entries: &[Entry], top: bool) -> DocId {
+    pub(crate) fn assemble(&mut self, entries: &[Entry]) -> DocId {
         let docs = self.finish_entries(entries);
         let mut v = Vec::new();
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
@@ -422,7 +422,6 @@ impl<'a> P<'a> {
             }
             v.push(d);
         }
-        let _ = top;
         self.d.cat(v)
     }
 
@@ -438,7 +437,7 @@ impl<'a> P<'a> {
         if keep && entries.first().is_some_and(|e| self.breaks_run(e.first)) {
             v.push(self.d.blank());
         }
-        v.push(self.assemble(entries, false));
+        v.push(self.assemble(entries));
         let end_tok = &self.t[self.pos];
         let blank_end = keep && !entries.is_empty() && end_tok.leading.is_empty() && end_tok.blank_before;
         let (inner, end) = self.expect_close(end_kw)?;
@@ -530,7 +529,7 @@ impl<'a> P<'a> {
         let docs = self.finish_entries(&entries);
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
             let one = [Entry { first: e.first, out: Out::Doc(d) }];
-            let doc = self.assemble(&one, true);
+            let doc = self.assemble(&one);
             let blank = n > 0 && self.breaks_run(e.first) && self.cfg.blank_lines_upper_bound > 0;
             let item = if blank {
                 let b = self.d.blank();
@@ -546,6 +545,15 @@ impl<'a> P<'a> {
             items.push(inner);
         }
         items
+    }
+
+    /// Parses statements or items until one of the end keywords.
+    pub(crate) fn entries_until(&mut self, ctx: Ctx, ends: &[&str]) -> Vec<Entry> {
+        let mut v = Vec::new();
+        while !self.at_eof() && !self.at_any(ends) {
+            v.push(self.entry(ctx));
+        }
+        v
     }
 
     /// Parses one block entry; the entry's first-token comments are left

@@ -183,7 +183,7 @@ impl<'a> P<'a> {
             v.push(self.expect(";")?);
             (nested, self.d.cat(v))
         } else {
-            let body = self.assemble(&entries, false);
+            let body = self.assemble(&entries);
             let (inner, end) = self.end_clause()?;
             let inner = self.d.cat(vec![body, inner]);
             (self.nest_block(inner), end)
@@ -204,7 +204,7 @@ impl<'a> P<'a> {
             return self.region_after(v, stmt_ctx, keep_blanks);
         }
         if self.at("begin") {
-            let body = self.assemble(&decls, false);
+            let body = self.assemble(&decls);
             let (inner, begin) = self.expect_close("begin")?;
             let inner = self.d.cat(vec![body, inner]);
             if !decls.is_empty() || !self.t[self.pos - 1].leading.is_empty() {
@@ -522,7 +522,7 @@ impl<'a> P<'a> {
                 };
                 entries.push(Entry { first, out });
             }
-            let body = self.assemble(&entries, false);
+            let body = self.assemble(&entries);
             let (inner, end) = self.end_clause()?;
             let inner = self.d.cat(vec![body, inner]);
             let nested = self.nest_block(inner);
@@ -650,13 +650,13 @@ impl<'a> P<'a> {
         let mut v = vec![head];
         let mut entries = entries;
         if self.at("begin") {
-            let body = self.assemble(&entries, false);
+            let body = self.assemble(&entries);
             v.push(self.nest_block(body));
             v.push(self.d.brk());
             v.push(self.bump());
             entries = self.entries_until(Ctx::Module, &["end", "elsif", "else"]);
         }
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         if self.at("end") {
             let (inner, end) = self.end_clause()?;
             let inner = self.d.cat(vec![body, inner]);
@@ -886,7 +886,7 @@ impl<'a> P<'a> {
 
     fn stmts_until(&mut self, ends: &[&str]) -> DocId {
         let entries = self.entries_until(Ctx::Stmt, ends);
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         self.nest_block(body)
     }
 
@@ -973,13 +973,13 @@ impl<'a> P<'a> {
                 let body = self.d.cat(vec![arrow, body]);
                 entries.push(Entry { first, out: Out::Row(RowKind::When, vec![Some(label), Some(body)]) });
             } else {
-                let body = self.assemble(&stmts, false);
+                let body = self.assemble(&stmts);
                 let body = self.nest_block(body);
                 let s = self.sp();
                 entries.push(Entry { first, out: Out::Doc(self.d.cat(vec![label, s, arrow, body])) });
             }
         }
-        let body = self.assemble(&entries, false);
+        let body = self.assemble(&entries);
         let (inner, end) = self.end_clause()?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
