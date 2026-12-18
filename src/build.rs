@@ -837,7 +837,9 @@ impl<'a> Builder<'a> {
             if depth == 0 && blocks == 0 && groups == 0 && self.macro_call_ends(start, self.pos) {
                 break;
             }
-            if t.is("}") && depth == 0 && blocks == 0 && self.cur().kind != Kind::Op && groups == 0 {
+            // A `}` at the end of its line ends a block such as a
+            // constraint; `} name;` ends a typedef, which goes on to `;`.
+            if t.is("}") && depth == 0 && blocks == 0 && self.starts_line(self.pos) && groups == 0 {
                 break;
             }
         }
