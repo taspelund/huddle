@@ -96,6 +96,12 @@ pub fn format(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
 }
 
 fn format_here(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
+    // A byte order mark, as some Windows editors write, stays at the start
+    // of the output.
+    if let Some(rest) = src.strip_prefix('\u{feff}') {
+        let out = format_here(rest, lang, cfg)?;
+        return Ok(Formatted { text: format!("\u{feff}{}", out.text), warnings: out.warnings });
+    }
     // The output uses the line ending of the input's first line. The
     // input is formatted with LF line endings throughout, so that a file
     // with mixed endings comes out consistent.
@@ -191,6 +197,13 @@ mod tests {
         let out = format(crlf, Lang::SystemVerilog, &cfg).unwrap().text;
         let out_lf = format(&lf, Lang::SystemVerilog, &cfg).unwrap().text;
         assert_eq!(out, out_lf.replace('\n', "\r\n"));
+    }
+
+    #[test]
+    fn byte_order_mark_is_kept() {
+        let src = "\u{feff}module m;assign a=b;endmodule\r\n";
+        let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap().text;
+        assert_eq!(out, "\u{feff}module m;\r\n  assign a = b;\r\nendmodule\r\n");
     }
 
     #[test]
