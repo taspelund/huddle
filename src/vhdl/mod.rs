@@ -396,15 +396,7 @@ impl<'a> Builder<'a> {
             names.push(self.bump());
             names.push(self.sp());
         }
-        loop {
-            names.push(self.ident()?);
-            if self.at(",") {
-                names.push(self.bump());
-                names.push(self.sp());
-            } else {
-                break;
-            }
-        }
+        names.push(self.names()?);
         let names = self.d.cat(names);
         let colon = self.expect(":")?;
         let mode = if self.cur().kind == Kind::Keyword && MODES.contains(&lower(self.cur()).as_str()) {
@@ -443,14 +435,8 @@ impl<'a> Builder<'a> {
 
     // --- Declarations -------------------------------------------------------
 
-    /// `signal a, b : subtype [:= value];` and the like.
-    fn object_decl(&mut self) -> Parsed<Item> {
-        let mut kw = vec![self.bump()];
-        if self.t[self.pos - 1].is("shared") {
-            kw.push(self.sp());
-            kw.push(self.expect("variable")?);
-        }
-        let kw = self.d.cat(kw);
+    /// The names before the `:` of a declaration: `a, b, c`.
+    fn names(&mut self) -> Parsed<DocId> {
         let mut names = Vec::new();
         loop {
             names.push(self.ident()?);
@@ -461,7 +447,18 @@ impl<'a> Builder<'a> {
                 break;
             }
         }
-        let names = self.d.cat(names);
+        Ok(self.d.cat(names))
+    }
+
+    /// `signal a, b : subtype [:= value];` and the like.
+    fn object_decl(&mut self) -> Parsed<Item> {
+        let mut kw = vec![self.bump()];
+        if self.t[self.pos - 1].is("shared") {
+            kw.push(self.sp());
+            kw.push(self.expect("variable")?);
+        }
+        let kw = self.d.cat(kw);
+        let names = self.names()?;
         let colon = self.expect(":")?;
         let ty_start = self.pos;
         let mut ty = vec![self.subtype()?];
@@ -552,17 +549,7 @@ impl<'a> Builder<'a> {
 
     /// `a, b : subtype;` inside a record.
     fn record_field(&mut self) -> Parsed<Item> {
-        let mut names = Vec::new();
-        loop {
-            names.push(self.ident()?);
-            if self.at(",") {
-                names.push(self.bump());
-                names.push(self.sp());
-            } else {
-                break;
-            }
-        }
-        let names = self.d.cat(names);
+        let names = self.names()?;
         let colon = self.expect(":")?;
         let ty = self.subtype()?;
         let semi = self.expect(";")?;
