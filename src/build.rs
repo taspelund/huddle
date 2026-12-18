@@ -225,7 +225,19 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn lead_doc(&mut self, i: usize) -> DocId {
         let t = &self.t[i];
-        let v: Vec<DocId> = t.leading.iter().map(|c| self.comment_doc(c)).collect();
+        // A comment between a value and the `,` or `;` after it stays
+        // with the value, after a space, and the `,` or `;` follows the
+        // comment directly: `8 /* width */,`.
+        let separator = t.kind == Kind::Op && (t.text == "," || t.text == ";");
+        let mut v = Vec::new();
+        for c in &t.leading {
+            if separator && !c.own_line && !c.newline_after {
+                v.push(self.sp());
+                v.push(self.comment_text(c));
+            } else {
+                v.push(self.comment_doc(c));
+            }
+        }
         self.d.cat(v)
     }
 
