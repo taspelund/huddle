@@ -81,7 +81,17 @@ impl<'a> Builder<'a> {
                 "always" | "always_comb" | "always_ff" | "always_latch" | "initial" | "final" => {
                     return self.process().map(Item::Doc);
                 }
-                "assign" if scope == Scope::Module => return self.cont_assign(),
+                // In a statement, `assign` and `force` override a variable
+                // until `deassign` or `release`.
+                "assign" | "force" => return self.cont_assign(),
+                "deassign" | "release" if scope == Scope::Stmt => {
+                    let kw = self.bump();
+                    let s = self.sp();
+                    let e = self.expr()?;
+                    let lhs = self.edoc(e);
+                    let semi = self.expect(";")?;
+                    return Ok(Item::Doc(self.d.cat(vec![kw, s, lhs, semi])));
+                }
                 "parameter" | "localparam" => return self.param_decl(),
                 "typedef" => return self.typedef(),
                 "import" | "export" => return self.import().map(Item::Doc),
@@ -634,6 +644,7 @@ impl<'a> Builder<'a> {
     }
 
     fn cont_assign(&mut self) -> Parsed<Item> {
+        let kind = if self.at("force") { RowKind::Force } else { RowKind::ContAssign };
         let mut kw = self.bump();
         if self.at("#") {
             let s = self.sp();
@@ -659,7 +670,7 @@ impl<'a> Builder<'a> {
         if assigns.len() == 1 {
             let (lhs, rhs) = assigns[0];
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Item::Row(RowKind::ContAssign, vec![Some(kw), Some(lhs), Some(rest)]));
+            return Ok(Item::Row(kind, vec![Some(kw), Some(lhs), Some(rest)]));
         }
         let mut v = vec![kw];
         let mut inner = Vec::new();

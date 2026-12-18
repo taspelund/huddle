@@ -80,6 +80,8 @@ pub(crate) enum RowKind {
     Assign,
     /// `assign lhs = rhs;`
     ContAssign,
+    /// `force lhs = rhs;`
+    Force,
     /// A data or signal declaration.
     Decl,
     /// `parameter` or `localparam`.
