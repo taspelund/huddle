@@ -54,6 +54,9 @@ pub enum Node {
     /// Indents the lines that start inside it to the column where it
     /// starts.
     Align(DocId),
+    /// Indents the lines that start inside it relative to the line it
+    /// starts on, so that nested hangs indent only once per line taken.
+    Hang(u32, DocId),
     /// No optional line breaks inside.
     Flat(DocId),
     /// Adds a cost (in half lines) to every layout.
@@ -136,6 +139,9 @@ impl Doc {
     pub fn space_before_next(&mut self) -> DocId {
         self.push(Node::SpaceBeforeNext)
     }
+    pub fn hang(&mut self, n: u32, d: DocId) -> DocId {
+        self.push(Node::Hang(n, d))
+    }
     pub fn align(&mut self, d: DocId) -> DocId {
         self.push(Node::Align(d))
     }
@@ -178,6 +184,7 @@ impl Doc {
                 }
             }
             Node::Nest(_, d)
+            | Node::Hang(_, d)
             | Node::Align(d)
             | Node::Flat(d)
             | Node::Cost(_, d)
@@ -206,6 +213,9 @@ enum LineState {
 struct Ctx {
     col: u32,
     indent: u32,
+    /// The indent of the current line, or the column of the innermost
+    /// `Align` that starts on it. `Hang` indents relative to it.
+    line: u32,
     flat: bool,
     st: LineState,
     ignore: bool,
@@ -246,6 +256,8 @@ struct Layout {
     cost: i32,
     lines: u32,
     col: u32,
+    /// `Ctx::line` at the end.
+    line: u32,
     st: LineState,
     print: Rc<Print>,
 }
@@ -263,6 +275,7 @@ impl Layout {
             cost: self.cost + next.cost,
             lines: self.lines + next.lines,
             col: next.col,
+            line: next.line,
             st: next.st,
             print: Rc::new(Print::Cat(self.print, next.print)),
         }
@@ -322,8 +335,8 @@ impl<'a> Resolver<'a> {
             return (None, ctx);
         }
         let forced = if ctx.flat { 1 } else { 0 };
-        let l = Layout { forced, overflow: 0, cost: 2, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
-        (Some(l), Ctx { col: ctx.indent, st: LineState::Bol, ..ctx })
+        let l = Layout { forced, overflow: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
+        (Some(l), Ctx { col: ctx.indent, line: ctx.indent, st: LineState::Bol, ..ctx })
     }
 
     fn eval(&mut self, id: DocId, ctx: Ctx) -> Frontier {
@@ -343,7 +356,7 @@ impl<'a> Resolver<'a> {
                 // A separating space at the start of a line (or after a line
                 // comment) is not printed. Wider runs of spaces are
                 // alignment padding and stay.
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::Nil) }]
             }
             Node::Text(_) => {
                 let w = doc.widths[id as usize];
@@ -355,6 +368,7 @@ impl<'a> Resolver<'a> {
                     cost: 0,
                     lines: 0,
                     col: end,
+                    line: ctx.line,
                     st: if w == 0 { ctx.st } else { LineState::Mid },
                     print: Rc::new(Print::Text(id)),
                 };
@@ -374,7 +388,7 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
+                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -391,7 +405,7 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
+                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -399,10 +413,10 @@ impl<'a> Resolver<'a> {
             }
             Node::EndLine => {
                 let st = if ctx.st == LineState::Mid { LineState::Due } else { ctx.st };
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st, print: Rc::new(Print::Nil) }]
             }
             Node::SpaceBeforeNext => {
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
             }
             Node::Break { forced } => match ctx.st {
                 LineState::Bol => vec![Layout {
@@ -411,12 +425,13 @@ impl<'a> Resolver<'a> {
                     cost: 0,
                     lines: 0,
                     col: ctx.indent,
+                    line: ctx.indent,
                     st: LineState::Bol,
                     print: Rc::new(Print::Indent(ctx.indent)),
                 }],
                 LineState::Mid if ctx.flat && !forced => vec![],
                 _ => {
-                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, cost: 2, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
+                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
                 }
             },
             Node::Blank(blank) => {
@@ -428,7 +443,7 @@ impl<'a> Resolver<'a> {
                     print = Rc::new(Print::Cat(print, nl.clone()));
                 }
                 let forced = if ctx.flat { lines } else { 0 };
-                vec![Layout { forced, overflow: 0, cost: 2 * lines as i32, lines, col: ctx.indent, st: LineState::Bol, print }]
+                vec![Layout { forced, overflow: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print }]
             }
             Node::Concat(children) => {
                 let mut cur = vec![Layout {
@@ -437,13 +452,14 @@ impl<'a> Resolver<'a> {
                     cost: 0,
                     lines: 0,
                     col: ctx.col,
+                    line: ctx.line,
                     st: ctx.st,
                     print: Rc::new(Print::Nil),
                 }];
                 for &c in children {
                     let mut next = Vec::new();
                     for l in &cur {
-                        let f = self.eval(c, Ctx { col: l.col, st: l.st, ..ctx });
+                        let f = self.eval(c, Ctx { col: l.col, line: l.line, st: l.st, ..ctx });
                         for m in f.iter() {
                             next.push(Layout {
                                 forced: l.forced + m.forced,
@@ -451,6 +467,7 @@ impl<'a> Resolver<'a> {
                                 cost: l.cost + m.cost,
                                 lines: l.lines + m.lines,
                                 col: m.col,
+                                line: m.line,
                                 st: m.st,
                                 print: match (&*l.print, &*m.print) {
                                     (Print::Nil, _) => m.print.clone(),
@@ -482,7 +499,12 @@ impl<'a> Resolver<'a> {
                 // After a line comment, the next text starts a new line at
                 // the current indent, so that is where it aligns.
                 let indent = if ctx.st == LineState::Due { ctx.indent } else { ctx.col };
-                self.eval(d, Ctx { indent, ..ctx }).to_vec()
+                self.eval(d, Ctx { indent, line: indent, ..ctx }).to_vec()
+            }
+            Node::Hang(n, d) => {
+                let d = *d;
+                let line = if ctx.st == LineState::Due { ctx.indent } else { ctx.line };
+                self.eval(d, Ctx { indent: ctx.indent.max(line + n), ..ctx }).to_vec()
             }
             Node::Flat(d) => {
                 let d = *d;
@@ -634,7 +656,7 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let mut res = Resolver::new(doc, width);
-        let ctx = Ctx { col: 0, indent: 0, flat: false, st: LineState::Bol, ignore: false };
+        let ctx = Ctx { col: 0, indent: 0, line: 0, flat: false, st: LineState::Bol, ignore: false };
         let f = res.eval(item, ctx);
         let best = f
             .iter()
