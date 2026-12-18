@@ -134,7 +134,7 @@ impl<'a> Builder<'a> {
                     return if self.nth(1).is("if") { self.if_stmt(scope) } else { self.case_stmt(scope) }
                         .map(Item::Doc);
                 }
-                "case" | "casex" | "casez" => return self.case_stmt(scope).map(Item::Doc),
+                "case" | "casex" | "casez" | "randcase" => return self.case_stmt(scope).map(Item::Doc),
                 "for" => return self.for_stmt(scope).map(Item::Doc),
                 "while" | "repeat" | "foreach" => return self.loop_stmt(scope).map(Item::Doc),
                 "forever" => {
@@ -650,12 +650,17 @@ impl<'a> Builder<'a> {
             head.push(self.bump());
             head.push(self.sp());
         }
-        if !self.at_any(&["case", "casex", "casez"]) {
+        if self.at("randcase") {
+            // `randcase` picks an item at random, by the weights in front
+            // of the items, and has no expression of its own.
+            head.push(self.bump());
+        } else if self.at_any(&["case", "casex", "casez"]) {
+            head.push(self.bump());
+            head.push(self.sp());
+            head.push(self.paren_expr()?);
+        } else {
             return Err(());
         }
-        head.push(self.bump());
-        head.push(self.sp());
-        head.push(self.paren_expr()?);
         if self.at("inside") {
             head.push(self.sp());
             head.push(self.bump());
