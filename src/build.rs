@@ -1039,6 +1039,23 @@ impl<'a> Builder<'a> {
         if self.vhdl { crate::vhdl::opens_block(self.t, i) } else { crate::sv::opens_block(self.t, i) }
     }
 
+    /// Whether the tokens from `start` up to `end` are a macro call that
+    /// ends its statement without a semicolon.
+    pub(crate) fn macro_call_ends(&self, start: usize, end: usize) -> bool {
+        let last = &self.t[end - 1];
+        // A macro call, such as `uvm_info(...), needs no semicolon. It must
+        // end its line, or `error "msg" would be a call to `error followed
+        // by a string. A closing keyword such as `end` right after it is
+        // printed on a new line, so the call ends its line in the output,
+        // and the next pass must read it the same way.
+        let macro_call = self.t[start].kind == Kind::Macro && (last.kind == Kind::Macro || last.is(")"));
+        let next = &self.t[end];
+        let ends_line = next.kind == Kind::Eof
+            || self.closes_block(end)
+            || next.leading.first().map_or(next.own_line, |c| c.own_line);
+        macro_call && ends_line
+    }
+
     pub(crate) fn closes_block(&self, i: usize) -> bool {
         if self.vhdl { crate::vhdl::closes_block(self.t, i) } else { crate::sv::closes_block(self.t, i) }
     }
