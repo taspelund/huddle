@@ -818,9 +818,14 @@ impl<'a> Builder<'a> {
             let s = self.bump();
             return Ok(self.d.cat(vec![at, s]));
         }
+        // An event, which may be a member: `@done`, `@p_sequencer.tick`.
         if !self.at("(") {
-            let n = self.ident()?;
-            return Ok(self.d.cat(vec![at, n]));
+            let mut v = vec![at, self.ident()?];
+            while self.at(".") && self.nth(1).kind == Kind::Ident {
+                v.push(self.bump());
+                v.push(self.bump());
+            }
+            return Ok(self.d.cat(v));
         }
         let open = self.bump();
         let mut v = vec![at, open];
