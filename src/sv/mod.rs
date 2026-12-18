@@ -1132,8 +1132,7 @@ impl<'a> Builder<'a> {
     }
 
     fn subroutine(&mut self, quals: Vec<DocId>) -> Parsed<DocId> {
-        let proto = (0..self.pos).rev().take_while(|&i| METHOD_QUALIFIERS.contains(&self.t[i].text.as_str()))
-            .any(|i| self.t[i].is("pure") || self.t[i].is("extern"));
+        let proto = !opens_block(self.t, self.pos);
         let kw = self.bump();
         let end_kw = if self.t[self.pos - 1].is("task") { "endtask" } else { "endfunction" };
         let mut head = quals;
@@ -1603,13 +1602,24 @@ pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
     match tok.text.as_str() {
         "fork" => !matches!(prev, "wait" | "disable"),
         "function" | "task" => {
-            // Prototypes have no body: `extern`, `pure virtual`, and DPI
-            // `import "DPI-C" [context|pure] function ...`.
+            // Prototypes have no body: a method with `extern` or `pure`
+            // among its qualifiers (`extern static`, `pure virtual`), and
+            // DPI `import "DPI-C" [context|pure] [c_name =] function ...`
+            // and `export "DPI-C" function name;`.
             let back = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
-            let proto_word = |w: &str| matches!(w, "extern" | "import" | "export" | "pure");
-            !(proto_word(prev)
-                || (prev == "virtual" && proto_word(back(2)))
-                || (1..=3).any(|k| toks[i.saturating_sub(k)].kind == Kind::Str && proto_word(back(k + 1))))
+            let qualified_proto =
+                (1..=i).map(back).take_while(|w| METHOD_QUALIFIERS.contains(w)).any(|w| w == "extern" || w == "pure");
+            // Walk back from `function` over `c_name =`, then over
+            // `context` or `pure`, to the "DPI-C" string.
+            let mut k = 1;
+            if back(k) == "=" {
+                k += 2;
+            }
+            if matches!(back(k), "context" | "pure") {
+                k += 1;
+            }
+            let dpi = i >= k && toks[i - k].kind == Kind::Str && matches!(back(k + 1), "import" | "export");
+            !(qualified_proto || dpi)
         }
         "class" | "interface" => prev != "typedef" && prev != "virtual",
         "property" | "sequence" => !matches!(prev, "assert" | "assume" | "cover" | "restrict" | "expect"),
