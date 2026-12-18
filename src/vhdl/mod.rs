@@ -266,7 +266,8 @@ impl<'a> Builder<'a> {
     fn loose_stmt(&mut self) -> Parsed<DocId> {
         let mut v = Vec::new();
         while !self.at(";") && !self.at_eof() {
-            if !v.is_empty() {
+            // A comma follows the item before it, as in `wait on a, b;`.
+            if !v.is_empty() && !self.at(",") {
                 let s = self.sp();
                 let b = self.d.brk();
                 let sep = self.d.alt(s, b);
