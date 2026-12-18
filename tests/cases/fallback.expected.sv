@@ -6,4 +6,8 @@ module fb;
     coverpoint a;
   endgroup
   assign b = a;
+  initial begin
+    `uvm_info("fb", "start", UVM_LOW)
+    q.sort() with (item.x);
+  end
 endmodule

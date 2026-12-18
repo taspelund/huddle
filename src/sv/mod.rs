@@ -599,6 +599,7 @@ impl<'a> P<'a> {
     }
 
     fn expr_stmt(&mut self) -> PR<Out> {
+        let start = self.pos;
         let lhs = self.unary()?;
         let lhs = self.edoc(lhs);
         if self.at_any(ASSIGN_OPS) {
@@ -612,16 +613,11 @@ impl<'a> P<'a> {
         if self.at("++") || self.at("--") {
             v.push(self.bump());
         }
+        let last = &self.t[self.pos - 1];
         if self.at(";") {
             v.push(self.bump());
-        } else if self.t[self.pos - 1].kind != Kind::Op || self.t[self.pos - 1].is(")") {
-            // A macro call needs no semicolon.
-            if !matches!(self.t[self.pos.saturating_sub(1)].kind, Kind::Macro | Kind::Op) {
-                return Err(());
-            }
-            if !self.t.iter().take(self.pos).rev().any(|t| t.kind == Kind::Macro) {
-                return Err(());
-            }
+        } else if self.t[start].kind == Kind::Macro && (last.kind == Kind::Macro || last.is(")")) {
+            // A macro call, such as `uvm_info(...), needs no semicolon.
         } else {
             return Err(());
         }
