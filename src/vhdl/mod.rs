@@ -445,6 +445,7 @@ impl<'a> Builder<'a> {
         }
         let names = self.d.cat(names);
         let colon = self.expect(":")?;
+        let ty_start = self.pos;
         let mut ty = vec![self.subtype()?];
         while !self.at(";") && !self.at(":=") && !self.at_eof() {
             // `file f : text open read_mode is "x";`, signal kinds.
@@ -468,8 +469,14 @@ impl<'a> Builder<'a> {
         let b = self.d.brk();
         let next = self.d.cat(vec![b, ty]);
         let next = self.d.nest(self.cont, next);
-        let next = self.d.cost(1, next);
-        let ty = self.d.alt(ty, next);
+        // A comment on its own line in front of the subtype must get the
+        // continuation indent too, as in `after_op`.
+        let ty = if self.t[ty_start].leading.first().is_some_and(|c| c.own_line) {
+            next
+        } else {
+            let next = self.d.cost(1, next);
+            self.d.alt(ty, next)
+        };
         Ok(Item::Row(RowKind::Decl, vec![Some(kw), Some(names), Some(colon), Some(ty)]))
     }
 
