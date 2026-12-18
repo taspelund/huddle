@@ -435,7 +435,10 @@ impl<'a> Builder<'a> {
     /// another statement on the same line if it fits on one line,
     /// otherwise on the next line.
     fn body(&mut self, scope: Scope) -> Parsed<DocId> {
-        let s = self.sp();
+        // An empty statement with a block comment in front, `/* x */;`,
+        // gets its space from the comment (see `lead_doc`).
+        let empty_after_comment = self.at(";") && self.cur().leading.first().is_some_and(|c| !c.newline_after);
+        let s = if empty_after_comment { self.d.nil() } else { self.sp() };
         if self.at("begin") || self.at("fork") || self.at_constraint_set(scope) {
             let b = self.block(scope)?;
             return Ok(self.d.cat(vec![s, b]));
