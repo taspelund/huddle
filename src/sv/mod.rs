@@ -2075,6 +2075,15 @@ impl<'a> Builder<'a> {
                 let e = self.paren_expr()?;
                 Ok(self.d.cat(vec![n, q, e]))
             }
+            // A based number whose digits come from a macro: `32'h`ADDR`.
+            Kind::Number if t.text.ends_with(|c: char| c.is_ascii_alphabetic())
+                && self.nth(1).kind == Kind::Macro
+                && self.nth(1).start == t.end =>
+            {
+                let n = self.bump();
+                let m = self.bump();
+                Ok(self.d.cat(vec![n, m]))
+            }
             Kind::Number | Kind::Str => Ok(self.bump()),
             Kind::SysIdent | Kind::Macro => {
                 let mut n = self.bump();
