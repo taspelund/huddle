@@ -57,6 +57,17 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn sv_item(&mut self, scope: Scope) -> Parsed<Item> {
         let t = self.cur();
+        // A statement label, as in `a1: assert property (p);`.
+        if t.kind == Kind::Ident && self.nth(1).is(":") {
+            let name = self.bump();
+            let colon = self.bump();
+            let s = self.sp();
+            let stmt = match self.sv_item(scope)? {
+                Item::Doc(d) => d,
+                Item::Row(_, cells) => self.join_row(&cells),
+            };
+            return Ok(Item::Doc(self.d.cat(vec![name, colon, s, stmt])));
+        }
         if t.kind == Kind::Keyword {
             match t.text.as_str() {
                 "module" | "macromodule" | "interface" | "program" => return self.module().map(Item::Doc),
