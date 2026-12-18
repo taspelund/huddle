@@ -99,25 +99,12 @@ impl<'a> Builder<'a> {
         if t.kind == Kind::Ident && self.nth(1).is(":") {
             let name = self.bump();
             let colon = self.bump();
-            // The list of a cross cannot break, so a label in front of one
-            // may end its line.
-            let may_break = self.at("cross") || self.at("coverpoint");
-            // A comment on its own line in front of the item keeps the
-            // item on the next line, where the first pass put it.
-            let own_line = self.cur().leading.first().is_some_and(|c| c.own_line);
+            let s = self.sp();
             let stmt = match self.sv_item(scope)? {
                 Item::Doc(d) => d,
                 Item::Row(_, cells) => self.join_row(&cells),
             };
-            let s = self.sp();
-            let mut rest = self.d.cat(vec![s, stmt]);
-            if may_break {
-                let b = self.d.brk();
-                let next = self.d.cat(vec![b, stmt]);
-                let next = self.nest_block(next);
-                rest = if own_line { next } else { self.d.alt(rest, next) };
-            }
-            return Ok(Item::Doc(self.d.cat(vec![name, colon, rest])));
+            return Ok(Item::Doc(self.d.cat(vec![name, colon, s, stmt])));
         }
         // A macro that expands to an attribute, on the line of the
         // declaration it applies to: `FORMAL_KEEP reg x;`.
@@ -1066,15 +1053,17 @@ impl<'a> Builder<'a> {
 
     /// `e1, e2, ...` for `solve ... before ...`.
     fn expr_list(&mut self, v: &mut Vec<DocId>) -> Parsed<()> {
-        loop {
-            let e = self.expr()?;
-            v.push(self.edoc(e));
-            if !self.at(",") {
-                return Ok(());
-            }
+        let e = self.expr()?;
+        v.push(self.edoc(e));
+        // Long lists wrap after a comma.
+        while self.at(",") {
             v.push(self.bump());
-            v.push(self.sp());
+            let start = self.pos;
+            let e = self.expr()?;
+            let e = self.edoc(e);
+            v.push(self.wrap(start, e));
         }
+        Ok(())
     }
 
     /// The weighted values after `dist`: `{0 := 1, [1:5] :/ 4, default :/ 1}`.
