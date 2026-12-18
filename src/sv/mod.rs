@@ -89,12 +89,25 @@ impl<'a> Builder<'a> {
         if t.kind == Kind::Ident && self.nth(1).is(":") {
             let name = self.bump();
             let colon = self.bump();
-            let s = self.sp();
+            // The list of a cross cannot break, so a label in front of one
+            // may end its line.
+            let may_break = self.at("cross") || self.at("coverpoint");
+            // A comment on its own line in front of the item keeps the
+            // item on the next line, where the first pass put it.
+            let own_line = self.cur().leading.first().is_some_and(|c| c.own_line);
             let stmt = match self.sv_item(scope)? {
                 Item::Doc(d) => d,
                 Item::Row(_, cells) => self.join_row(&cells),
             };
-            return Ok(Item::Doc(self.d.cat(vec![name, colon, s, stmt])));
+            let s = self.sp();
+            let mut rest = self.d.cat(vec![s, stmt]);
+            if may_break {
+                let b = self.d.brk();
+                let next = self.d.cat(vec![b, stmt]);
+                let next = self.nest_block(next);
+                rest = if own_line { next } else { self.d.alt(rest, next) };
+            }
+            return Ok(Item::Doc(self.d.cat(vec![name, colon, rest])));
         }
         // A macro that expands to an attribute, on the line of the
         // declaration it applies to: `FORMAL_KEEP reg x;`.
@@ -182,6 +195,9 @@ impl<'a> Builder<'a> {
                 }
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "constraint" => return self.constraint_decl(Vec::new()).map(Item::Doc),
+                "covergroup" => return self.covergroup().map(Item::Doc),
+                "coverpoint" | "cross" => return self.cover_point().map(Item::Doc),
+                "wildcard" | "bins" | "illegal_bins" | "ignore_bins" => return self.bins().map(Item::Doc),
                 // `bind target [: inst, ...] mod_type inst (...);` instantiates
                 // a module inside another one.
                 "bind" => {
@@ -1018,6 +1034,142 @@ impl<'a> Builder<'a> {
             items.push(ListItem { first, cells, tight: false });
         }
         self.list(open, items, "}", ListStyle::Auto, true)
+    }
+
+    /// `covergroup name [(args)] [@(event) | with function sample(args)];
+    /// ... endgroup`.
+    fn covergroup(&mut self) -> Parsed<DocId> {
+        let mut head = vec![self.bump(), self.sp(), self.ident()?];
+        if self.at("(") {
+            head.push(self.tf_ports()?);
+        }
+        if self.at("@") {
+            head.push(self.sp());
+            head.push(self.timing()?);
+        } else if self.at("with") {
+            head.push(self.sp());
+            head.push(self.bump());
+            head.push(self.sp());
+            head.push(self.expect("function")?);
+            head.push(self.sp());
+            head.push(self.ident()?);
+            if !self.at("(") {
+                return Err(());
+            }
+            head.push(self.tf_ports()?);
+        }
+        head.push(self.expect(";")?);
+        let entries = self.entries_until(Scope::Stmt, &["endgroup"]);
+        let body = self.assemble(&entries);
+        let (inner, end) = self.expect_close("endgroup", CloserPlace::NewLine)?;
+        let label = self.end_label()?;
+        let inner = self.d.cat(vec![body, inner]);
+        let nested = self.nest_block(inner);
+        let b = self.d.brk();
+        let head = self.d.cat(head);
+        Ok(self.d.cat(vec![head, nested, b, end, label]))
+    }
+
+    /// `coverpoint e [iff (c)]` or `cross a, b [iff (c)]`, then `;` or
+    /// bins in braces. The items of a covergroup parse as statements, so
+    /// that a covergroup assembled by macros, as in riscv-dv, still parses.
+    fn cover_point(&mut self) -> Parsed<DocId> {
+        let mut v = vec![self.bump(), self.sp()];
+        self.expr_list(&mut v)?;
+        if self.at("iff") {
+            let s = self.sp();
+            let kw = self.bump();
+            let s2 = self.sp();
+            let cond = self.paren_expr()?;
+            let iff = self.d.cat(vec![kw, s2, cond]);
+            let same = self.d.cat(vec![s, iff]);
+            let b = self.d.brk();
+            let next = self.d.cat(vec![b, iff]);
+            let next = self.nest_block(next);
+            v.push(self.d.alt(same, next));
+        }
+        if self.at(";") {
+            v.push(self.bump());
+        } else {
+            v.push(self.sp());
+            v.push(self.block(Scope::Stmt)?);
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// `[wildcard] bins name [[n]] = values [with (e)] [iff (e)];`, where
+    /// the values are a set in braces, `default`, transitions such as
+    /// `(IDLE => BUSY)`, or an expression that selects bins of a cross.
+    fn bins(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        if self.at("wildcard") {
+            v.push(self.bump());
+            v.push(self.sp());
+        }
+        v.push(self.bump());
+        v.push(self.sp());
+        v.push(self.ident()?);
+        if self.at("[") {
+            v.push(self.select()?);
+        }
+        v.push(self.sp());
+        let op = self.expect("=")?;
+        let start = self.pos;
+        let mut value = Vec::new();
+        if self.at("{") {
+            value.push(self.concat()?);
+        } else if self.at("default") {
+            value.push(self.bump());
+            if self.at("sequence") {
+                value.push(self.sp());
+                value.push(self.bump());
+            }
+        } else if self.at("(") && self.group_holds(self.pos, &["=>"]) {
+            value.push(self.transitions()?);
+        } else {
+            let e = self.expr()?;
+            value.push(self.edoc(e));
+        }
+        for kw in ["with", "iff"] {
+            if self.at(kw) {
+                value.push(self.sp());
+                value.push(self.bump());
+                value.push(self.sp());
+                value.push(self.paren_expr()?);
+            }
+        }
+        let value = self.d.cat(value);
+        v.push(self.after_op(op, value, start));
+        v.push(self.expect(";")?);
+        Ok(self.d.cat(v))
+    }
+
+    /// Transitions of a coverpoint's values: `(0 => 1[*3] => 2), (4, 5 => 6)`.
+    fn transitions(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        loop {
+            v.push(self.expect("(")?);
+            loop {
+                let e = self.expr()?;
+                v.push(self.edoc(e));
+                if self.at(",") {
+                    v.push(self.bump());
+                    v.push(self.sp());
+                } else if self.at("=>") {
+                    v.push(self.sp());
+                    v.push(self.bump());
+                    v.push(self.sp());
+                } else {
+                    break;
+                }
+            }
+            v.push(self.expect(")")?);
+            if !self.at(",") {
+                return Ok(self.d.cat(v));
+            }
+            v.push(self.bump());
+            v.push(self.sp());
+        }
     }
 
     /// A clocking skew: an edge, a delay, or both, as in `negedge`, `#1`,
@@ -1970,8 +2122,9 @@ impl<'a> Builder<'a> {
                 v.push(self.block(Scope::Constraint)?);
                 break;
             }
-            // An array method's `with` clause: `q.sum() with (item.len)`.
-            if !called.is_empty() && self.at("with") && self.nth(1).is("(") {
+            // An array method's `with` clause, `q.sum() with (item.len)`,
+            // or the one of a selection of bins, `binsof(a) with (a > 2)`.
+            if (!called.is_empty() || self.t[self.pos - 1].is(")")) && self.at("with") && self.nth(1).is("(") {
                 v.push(self.sp());
                 v.push(self.bump());
                 v.push(self.sp());
@@ -2170,6 +2323,17 @@ impl<'a> Builder<'a> {
             }
             Kind::Keyword => match t.text.as_str() {
                 "null" | "this" | "super" | "default" => Ok(self.bump()),
+                // `binsof(cp) intersect {1, [4:7]}` selects bins of a cross.
+                "binsof" => {
+                    let mut v = vec![self.bump(), self.paren_expr()?];
+                    if self.at("intersect") {
+                        v.push(self.sp());
+                        v.push(self.bump());
+                        v.push(self.sp());
+                        v.push(self.concat()?);
+                    }
+                    Ok(self.d.cat(v))
+                }
                 // `strong(s)`, `weak(s)`, `first_match(s, v = 1)`.
                 "strong" | "weak" | "first_match" if self.in_property > 0 && self.nth(1).is("(") => {
                     let k = self.bump();
@@ -2339,7 +2503,10 @@ pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
                 k += 1;
             }
             let dpi = i >= k && toks[i - k].kind == Kind::Str && matches!(back(k + 1), "import" | "export");
-            !(qualified_proto || dpi)
+            // A covergroup's `with function sample(...)` declares the
+            // arguments of its sample method.
+            let sample = prev == "with";
+            !(qualified_proto || dpi || sample)
         }
         // `typedef class c;` and `typedef interface class c;` declare a
         // class ahead of its body. `virtual class` has a body.
