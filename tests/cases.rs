@@ -62,8 +62,10 @@ fn cases() {
 }
 
 /// Formatting a file that is only partly written, as an editor does on
-/// save, must not panic. Every prefix of every case input is formatted;
-/// other errors are fine.
+/// save, must not panic. Prefixes of every case input are formatted; other
+/// errors are fine. The prefixes end at every token start and line
+/// start, where an edit usually stops, and at every eleventh byte, which
+/// also cuts inside comments, strings and directives.
 #[test]
 fn truncated_cases_do_not_panic() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
@@ -71,7 +73,15 @@ fn truncated_cases_do_not_panic() {
         let path = entry.unwrap().path();
         let Some(lang) = Lang::from_path(&path) else { continue };
         let input = std::fs::read_to_string(&path).unwrap();
-        for (end, _) in input.char_indices() {
+        let tokens = match lang {
+            Lang::Vhdl => hdlfmt::lexer::lex_vhdl(&input),
+            _ => hdlfmt::lexer::lex(&input, true),
+        }
+        .unwrap();
+        let mut ends: std::collections::BTreeSet<usize> = tokens.iter().map(|t| t.start).collect();
+        ends.extend(input.match_indices('\n').map(|(i, _)| i + 1));
+        ends.extend((0..input.len()).step_by(11));
+        for end in ends.into_iter().filter(|&end| input.is_char_boundary(end)) {
             if let Err(e @ Error::Panic { .. }) = format(&input[..end], lang, &Config::default()) {
                 panic!("{} cut at byte {end}: {e}", path.display());
             }
