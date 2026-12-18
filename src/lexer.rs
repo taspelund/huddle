@@ -550,7 +550,8 @@ impl<'a> Lexer<'a> {
                     self.i += 1;
                 }
             }
-            for unit in ["fs", "ps", "ns", "us", "ms", "s"] {
+            // `step` appears only in `1step`, the smallest time step.
+            for unit in ["fs", "ps", "ns", "us", "ms", "s", "step"] {
                 if self.src[self.i..].starts_with(unit)
                     && !is_ident(*b.get(self.i + unit.len()).unwrap_or(&0))
                 {
@@ -695,6 +696,13 @@ mod tests {
         let t = lex_sv("x = 25'd 27_000_000 + 8 'hFF + 'x;").unwrap();
         let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["x", "=", "25'd27_000_000", "+", "8'hFF", "+", "'x", ";", ""]);
+    }
+
+    #[test]
+    fn time_literals() {
+        let t = lex_sv("#1step #10ns #1.5us #2 s;").unwrap();
+        let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["#", "1step", "#", "10ns", "#", "1.5us", "#", "2", "s", ";", ""]);
     }
 
     #[test]
