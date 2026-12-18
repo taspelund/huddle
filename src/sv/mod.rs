@@ -904,14 +904,17 @@ impl<'a> Builder<'a> {
     /// opposed to a concatenation, which holds no `;` and no `if` or
     /// `foreach`.
     fn at_constraint_set(&self, scope: Scope) -> bool {
-        if scope != Scope::Constraint || !self.at("{") {
-            return false;
-        }
-        let end = self.skip_group(self.pos);
-        let mut i = self.pos + 1;
+        scope == Scope::Constraint && self.at("{") && self.group_holds(self.pos, &[";", "if", "foreach"])
+    }
+
+    /// Whether the group that opens at token `open` holds one of `words`
+    /// outside the groups nested in it.
+    fn group_holds(&self, open: usize, words: &[&str]) -> bool {
+        let end = self.skip_group(open);
+        let mut i = open + 1;
         while i + 1 < end {
             let t = &self.t[i];
-            if t.is(";") || t.is("if") || t.is("foreach") {
+            if words.iter().any(|w| t.is(w)) {
                 return true;
             }
             i = if matches!(t.text.as_str(), "(" | "[" | "{" | "'{") && t.kind == Kind::Op { self.skip_group(i) } else { i + 1 };
