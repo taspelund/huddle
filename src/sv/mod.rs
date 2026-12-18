@@ -402,10 +402,15 @@ impl<'a> P<'a> {
                 label.push(self.edoc(e));
                 if self.at(",") {
                     label.push(self.bump());
-                    // Labels fill lines, wrapping after a comma.
-                    let s = self.sp();
-                    let b = self.d.brk();
-                    label.push(self.d.alt(s, b));
+                    if self.breaks_run(self.pos) {
+                        // Keep a blank line the author put between labels.
+                        label.push(self.d.blank());
+                    } else {
+                        // Labels fill lines, wrapping after a comma.
+                        let s = self.sp();
+                        let b = self.d.brk();
+                        label.push(self.d.alt(s, b));
+                    }
                 } else {
                     break;
                 }
@@ -421,6 +426,25 @@ impl<'a> P<'a> {
             let b = self.block(ctx)?;
             let s = self.sp();
             return Ok(Out::Doc(self.d.cat(vec![label, s, b])));
+        }
+        if self.at(";") {
+            // An empty statement (`default: ;`) has nothing to line up with
+            // the statements of other items, so it is not padded.
+            let s = self.sp();
+            let semi = self.bump();
+            return Ok(Out::Doc(self.d.cat(vec![label, s, semi])));
+        }
+        if !self.t[self.pos - 1].trailing.is_empty() {
+            // A line comment after the colon ends the label's line, so the
+            // statement goes on the next line, one level deeper.
+            let stmt = match self.item(ctx) {
+                Out::Doc(d) => d,
+                Out::Row(_, cells) => self.join_row(&cells),
+            };
+            let b = self.d.brk();
+            let inner = self.d.cat(vec![b, stmt]);
+            let nested = self.nest_block(inner);
+            return Ok(Out::Doc(self.d.cat(vec![label, nested])));
         }
         let stmt = match self.item(ctx) {
             // `x: a = b;` aligns at the label and at `=`.

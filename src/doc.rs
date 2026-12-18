@@ -148,7 +148,11 @@ impl Doc {
             // An optional break in a flat layout is either impossible or
             // empty (at the start of a line, which cells never are).
             Node::Break { forced: false } => None,
-            Node::EndLine => Some(0),
+            // After a line comment, the next text starts a new line, so a
+            // doc with one is never a single-line cell that the next cell
+            // can follow. The comment text before it would otherwise count
+            // toward the column width.
+            Node::EndLine => None,
             Node::Concat(v) => v.iter().map(|&c| self.flat_width(c)).sum(),
             Node::Alt(a, b) | Node::Fallback(a, b) => {
                 match (self.flat_width(*a), self.flat_width(*b)) {
