@@ -1212,11 +1212,14 @@ impl<'a> Builder<'a> {
         }
         let (ty, dims) = self.data_type()?;
         let mut v = vec![ty.ok_or(())?];
-        // `virtual bus_if`: data_type takes a name as a type only when
-        // another name follows it.
+        // `virtual bus_if` or `virtual bus_if#(W)`: data_type takes a name
+        // as a type only when another name follows it.
         if self.cur().kind == Kind::Ident {
             v.push(self.sp());
             v.push(self.bump());
+            if self.at("#") && self.nth(1).is("(") {
+                v.push(self.param_values()?);
+            }
         }
         if let Some(d) = dims {
             v.push(self.sp());
