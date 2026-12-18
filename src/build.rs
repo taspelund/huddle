@@ -360,6 +360,7 @@ impl<'a> Builder<'a> {
         }
         let i = self.pos;
         self.pos += 1;
+        self.furthest = self.furthest.max(i);
         Ok(self.close_parts(i, place))
     }
 

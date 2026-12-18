@@ -203,4 +203,12 @@ mod tests {
         let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
         assert_eq!(out.warnings, ["line 1: kept as written (unsupported syntax, stopped at the end of the file)"]);
     }
+
+    #[test]
+    fn warning_names_the_token_after_a_closing_paren() {
+        // The call parses up to its `)`; the parser stops at the string.
+        let src = "module m;\n  initial begin\n    `error(a) \"msg\"\n  end\nendmodule\n";
+        let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
+        assert_eq!(out.warnings, ["line 3: kept as written (unsupported syntax, stopped at `\"msg\"` on line 3)"]);
+    }
 }
