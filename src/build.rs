@@ -561,11 +561,20 @@ impl<'a> P<'a> {
     pub(crate) fn entry(&mut self, ctx: Ctx) -> Entry {
         let first = self.begin_item();
         self.skip = Some(first);
-        let out = self.item(ctx);
+        // expect(): callers stop at the end of the file before asking for
+        // another entry.
+        let out = self.item(ctx).expect("entry() called at end of file");
         Entry { first, out }
     }
 
-    pub(crate) fn item(&mut self, ctx: Ctx) -> Out {
+    /// Parses one statement or item, or keeps it as written if the parser
+    /// does not support it. Fails only at the end of the file, where there
+    /// is nothing to keep, so that the construct that wanted a statement
+    /// fails instead.
+    pub(crate) fn item(&mut self, ctx: Ctx) -> PR<Out> {
+        if self.at_eof() {
+            return Err(());
+        }
         let start = self.pos;
         let skip = self.skip;
         let furthest = std::mem::replace(&mut self.furthest, start);
@@ -580,7 +589,7 @@ impl<'a> P<'a> {
             }
         };
         self.furthest = self.furthest.max(furthest);
-        out
+        Ok(out)
     }
 
     pub(crate) fn line_of(&self, offset: usize) -> usize {

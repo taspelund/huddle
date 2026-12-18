@@ -293,7 +293,7 @@ impl<'a> P<'a> {
             let b = self.block(ctx)?;
             return Ok(self.d.cat(vec![s, b]));
         }
-        let stmt = match self.item(ctx) {
+        let stmt = match self.item(ctx)? {
             Out::Doc(d) => d,
             Out::Row(_, cells) => self.join_row(&cells),
         };
@@ -428,7 +428,7 @@ impl<'a> P<'a> {
         if !self.t[self.pos - 1].trailing.is_empty() {
             // A line comment after the colon ends the label's line, so the
             // statement goes on the next line, one level deeper.
-            let stmt = match self.item(ctx) {
+            let stmt = match self.item(ctx)? {
                 Out::Doc(d) => d,
                 Out::Row(_, cells) => self.join_row(&cells),
             };
@@ -437,7 +437,7 @@ impl<'a> P<'a> {
             let nested = self.nest_block(inner);
             return Ok(Out::Doc(self.d.cat(vec![label, nested])));
         }
-        let stmt = match self.item(ctx) {
+        let stmt = match self.item(ctx)? {
             // `x: a = b;` aligns at the label and at `=`.
             Out::Row(RowKind::Assign, cells) => return Ok(Out::Row(RowKind::Case, vec![Some(label), cells[0], cells[1]])),
             Out::Doc(d) => d,

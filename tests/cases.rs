@@ -4,7 +4,7 @@
 //! Run with `BLESS=1` to rewrite the expected files.
 
 use hdlfmt::config::{Config, load_file};
-use hdlfmt::{Lang, format};
+use hdlfmt::{Error, Lang, format};
 use std::path::Path;
 
 #[test]
@@ -44,4 +44,22 @@ fn cases() {
     }
     assert!(n > 0, "no cases found");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Formatting a file that is only partly written, as an editor does on
+/// save, must not panic. Every prefix of every case input is formatted;
+/// other errors are fine.
+#[test]
+fn truncated_cases_do_not_panic() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(lang) = Lang::from_path(&path) else { continue };
+        let input = std::fs::read_to_string(&path).unwrap();
+        for (end, _) in input.char_indices() {
+            if let Err(e @ Error::Panic { .. }) = format(&input[..end], lang, &Config::default()) {
+                panic!("{} cut at byte {end}: {e}", path.display());
+            }
+        }
+    }
 }

@@ -148,11 +148,13 @@ impl<'a> P<'a> {
     /// After a label: a component name followed by `generic map` or
     /// `port map`.
     fn instance_follows(&self) -> bool {
+        // Skip the selected name: `lib.pkg.comp`. A truncated file can end
+        // just after a dot, so the index can run past the end-of-file token.
         let mut i = self.pos + 1;
-        while self.t[i].is(".") {
+        while self.t.get(i).is_some_and(|t| t.is(".")) {
             i += 2;
         }
-        self.t[i].is("generic") || self.t[i].is("port")
+        self.t.get(i).is_some_and(|t| t.is("generic") || t.is("port"))
     }
 
     // --- Pieces --------------------------------------------------------

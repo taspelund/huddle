@@ -50,6 +50,9 @@ pub enum Error {
     /// The output would change the tokens or comments. This is a bug in
     /// hdlfmt; the input is left as it is.
     Changed { detail: String },
+    /// hdlfmt panicked. This is a bug in hdlfmt; the input is left as it
+    /// is.
+    Panic { msg: String },
 }
 
 impl std::fmt::Display for Error {
@@ -59,6 +62,7 @@ impl std::fmt::Display for Error {
             Error::Changed { detail } => {
                 write!(f, "internal error: formatting would change the code ({detail}); file left unchanged")
             }
+            Error::Panic { msg } => write!(f, "internal error: hdlfmt panicked ({msg}); file left unchanged"),
         }
     }
 }
@@ -72,14 +76,22 @@ const STACK_SIZE: usize = 256 << 20;
 
 pub fn format(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
     // Run on a thread of our own, so that callers do not have to know how
-    // much stack formatting needs.
+    // much stack formatting needs. A panic on that thread becomes an error,
+    // so that a caller formatting many files can say which one hit the bug
+    // and carry on with the rest.
     std::thread::scope(|s| {
-        std::thread::Builder::new()
+        let joined = std::thread::Builder::new()
             .stack_size(STACK_SIZE)
             .spawn_scoped(s, || format_here(src, lang, cfg))
             .expect("spawning a formatting thread")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .join();
+        joined.unwrap_or_else(|panic| {
+            let msg = match panic.downcast_ref::<&str>() {
+                Some(s) => s.to_string(),
+                None => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
+            };
+            Err(Error::Panic { msg })
+        })
     })
 }
 
