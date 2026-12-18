@@ -1418,7 +1418,19 @@ impl<'a> Builder<'a> {
     fn enum_type(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let mut head = vec![kw];
-        let (ty, dims) = self.data_type()?;
+        let (mut ty, mut dims) = self.data_type()?;
+        // data_type takes a name as a type only when another name follows
+        // it, and a base type named by the user, as in
+        // `enum action_mask_t {...}`, is followed by `{` or dimensions.
+        if ty.is_none() && dims.is_none() && self.cur().kind == Kind::Ident {
+            let mut v = vec![self.bump()];
+            while self.at("::") {
+                v.push(self.bump());
+                v.push(self.ident()?);
+            }
+            ty = Some(self.d.cat(v));
+            dims = self.dims()?;
+        }
         for c in [ty, dims].into_iter().flatten() {
             head.push(self.sp());
             head.push(c);
