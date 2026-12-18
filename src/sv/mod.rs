@@ -2457,6 +2457,18 @@ impl<'a> Builder<'a> {
                     let a = if t.kind == Kind::Macro { self.macro_args()? } else { self.call_args()? };
                     return Ok(self.d.cat(vec![n, a]));
                 }
+                // A macro as the size of a number or a cast: `W'd3`, `W'(x)`.
+                if t.kind == Kind::Macro && self.cur().start == t.end {
+                    if self.cur().kind == Kind::Number && self.cur().text.starts_with('\'') {
+                        let num = self.bump();
+                        return Ok(self.d.cat(vec![n, num]));
+                    }
+                    if self.at("'") && self.nth(1).is("(") {
+                        let q = self.bump();
+                        let e = self.paren_expr()?;
+                        return Ok(self.d.cat(vec![n, q, e]));
+                    }
+                }
                 Ok(n)
             }
             Kind::Ident => {
