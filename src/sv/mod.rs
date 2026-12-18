@@ -1249,20 +1249,26 @@ impl<'a> Builder<'a> {
         Ok(Item::Doc(self.d.cat(v)))
     }
 
+    /// A drive strength: `(weak0, weak1)`, `(strong0, pull1)`, `(highz1, supply0)`.
+    fn drive_strength(&mut self) -> Parsed<DocId> {
+        let mut v = vec![self.bump(), self.bump()];
+        v.push(self.expect(",")?);
+        v.push(self.sp());
+        if self.cur().kind != Kind::Keyword {
+            return Err(());
+        }
+        v.push(self.bump());
+        v.push(self.expect(")")?);
+        Ok(self.d.cat(v))
+    }
+
     fn cont_assign(&mut self) -> Parsed<Item> {
         let kind = if self.at("force") { RowKind::Force } else { RowKind::ContAssign };
         let mut kw = self.bump();
-        // A drive strength: `(weak0, weak1)`, `(strong0, pull1)`, `(highz1, supply0)`.
         if self.at("(") && self.nth(1).kind == Kind::Keyword {
-            let mut v = vec![kw, self.sp(), self.bump(), self.bump()];
-            v.push(self.expect(",")?);
-            v.push(self.sp());
-            if self.cur().kind != Kind::Keyword {
-                return Err(());
-            }
-            v.push(self.bump());
-            v.push(self.expect(")")?);
-            kw = self.d.cat(v);
+            let s = self.sp();
+            let strength = self.drive_strength()?;
+            kw = self.d.cat(vec![kw, s, strength]);
         }
         if self.at("#") {
             let s = self.sp();
