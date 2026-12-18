@@ -2174,6 +2174,12 @@ impl<'a> Builder<'a> {
                         let s = self.select()?;
                         return Ok(self.d.cat(vec![n, s]));
                     }
+                    // A shallow copy of an object: `new src`.
+                    if self.cur().kind == Kind::Ident || self.at("this") {
+                        let s = self.sp();
+                        let src = self.postfix()?;
+                        return Ok(self.d.cat(vec![n, s, src]));
+                    }
                     Ok(n)
                 }
                 "signed" | "unsigned" | "int" | "logic" | "bit" | "byte" | "integer" | "string"
