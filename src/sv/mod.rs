@@ -603,9 +603,8 @@ impl<'a> Builder<'a> {
             pre.push(self.timing()?);
             pre.push(self.sp());
         }
-        let e = self.expr()?;
-        let e = self.edoc(e);
-        pre.push(e);
+        // A type, for the default of `parameter type T = logic [7:0]`.
+        pre.push(self.expr_or_type()?);
         let rhs = self.d.cat(pre);
         Ok(self.after_op(op, rhs, start))
     }
