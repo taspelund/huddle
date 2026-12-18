@@ -815,6 +815,10 @@ impl<'a> Builder<'a> {
             }
             match t.text.as_str() {
                 "(" | "[" | "{" | "'{" if t.kind == Kind::Op => depth += 1,
+                // A closer that no opener here matches belongs to the
+                // construct around this one, as the `}` of a constraint
+                // block does.
+                ")" | "]" | "}" if t.kind == Kind::Op && depth == 0 && self.pos > start => break,
                 ")" | "]" | "}" if t.kind == Kind::Op => depth -= 1,
                 _ => {}
             }
