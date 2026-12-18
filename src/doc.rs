@@ -20,7 +20,11 @@ pub const SENTINEL: char = '\u{1}';
 const FORCED_IN_FLAT: i32 = 2000;
 /// Badness added for each line that overflows, on top of the overflow.
 const OVERFLOW_LINE_PENALTY: u32 = 20;
-/// Bound on the frontier size, so pathological input stays fast.
+/// Bound on the frontier size, so pathological input stays fast. Past it,
+/// the cheapest layouts so far are kept and the rest are dropped, even
+/// though a dropped layout ends further left and might have led to a
+/// cheaper result; the paper's printer keeps them all. No frontier in the
+/// test corpora has more than 7 layouts.
 const MAX_FRONTIER: usize = 64;
 
 pub enum Node {
