@@ -450,6 +450,22 @@ fn output_does_not_depend_on_the_spacing_of_the_input(run: &Run) -> Result<(), S
     Ok(())
 }
 
+/// For each block comment, in order, whether it starts its own line and
+/// whether code follows it on its line.
+fn block_comment_breaks(src: &str, lang: Lang) -> Vec<(bool, bool)> {
+    let tokens = match lang {
+        Lang::Vhdl => hdlfmt::lexer::lex_vhdl(src),
+        _ => hdlfmt::lexer::lex(src, true),
+    }
+    .unwrap_or_default();
+    tokens
+        .iter()
+        .flat_map(|t| t.leading.iter().chain(&t.trailing))
+        .filter(|c| c.lines[0].1.starts_with("/*"))
+        .map(|c| (c.own_line, c.newline_after))
+        .collect()
+}
+
 fn output_does_not_depend_on_an_earlier_config(run: &Run) -> Result<(), String> {
     // Reformatting with a new config gives what the new config gives on
     // the original, except where the earlier output holds information the
@@ -460,13 +476,17 @@ fn output_does_not_depend_on_an_earlier_config(run: &Run) -> Result<(), String> 
     // - Keyword case changed by `upper` or `lower` stays under `preserve`.
     // - Some layouts follow the source's line breaks: a block comment stays
     //   where it is relative to line breaks, and statements or constraints
-    //   in a macro argument stay on one line only if they were. A narrower
-    //   width can break such a line, and a wider width then keeps the
-    //   break.
+    //   in a macro argument stay on one line only if they were. Once the
+    //   earlier config moves a block comment onto or off its own line, the
+    //   new config keeps it there, whichever width is wider. A narrower
+    //   width can also break a macro argument's line, and a wider width
+    //   then keeps the break.
     if !run.out.warnings.is_empty() {
         return Ok(());
     }
-    let anchored_by_source = run.case.src.contains("/*") || {
+    let block_comment_moved = block_comment_breaks(&run.case.src, run.case.lang)
+        != block_comment_breaks(&run.out.text, run.case.lang);
+    let macro_statements = {
         let tokens = hdlfmt::lexer::lex(&run.case.src, true).unwrap_or_default();
         macro_calls(&tokens).iter().any(|call| call.iter().any(|t| t.text == ";"))
     };
@@ -480,7 +500,7 @@ fn output_does_not_depend_on_an_earlier_config(run: &Run) -> Result<(), String> 
         {
             continue;
         }
-        if anchored_by_source && config.max_width > run.config.max_width {
+        if block_comment_moved || (macro_statements && config.max_width > run.config.max_width) {
             continue;
         }
         let direct = format(&run.case.src, run.case.lang, &config).map_err(|e| e.to_string())?;

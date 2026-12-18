@@ -18,8 +18,8 @@ begin
         and enable_signal_with_long_name = '1'
         and other_long_condition = '1' then
       accumulator <= accumulator + resize(
-            signed(sample_input), accumulator'length
-          );
+        signed(sample_input), accumulator'length
+      );
     end if;
   end process;
 end architecture;
