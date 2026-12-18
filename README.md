@@ -150,6 +150,11 @@ written and lines whose code runs past the width. `cargo bench --
 NAME --check` fails if anything got more than 25% slower, grows faster
 than linearly, or formats less of the corpus than before.
 
+`scripts/check.sh` runs everything: tests, clippy with warnings as errors,
+`corpus.sh`, the invariants on the corpus, `fuzz.py`, and the benchmarks
+against a saved baseline. It takes a few minutes; `--quick` runs only the
+tests and clippy.
+
 `scripts/corpus.sh` clones the projects above at fixed commits (once, into
 `~/.cache/hdlfmt-corpus`), formats them under several configs, and fails if
 any file's code would change or a second pass changes it. It takes about
