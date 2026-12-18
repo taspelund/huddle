@@ -1443,9 +1443,17 @@ impl<'a> Builder<'a> {
             }
             Kind::Ident => {
                 let mut v = vec![self.bump()];
-                while self.at("::") {
-                    v.push(self.bump());
-                    v.push(self.ident()?);
+                // `pkg::cls#(W)::create`: a scope, possibly through a
+                // parameterized class.
+                loop {
+                    if self.at("::") {
+                        v.push(self.bump());
+                        v.push(self.ident()?);
+                    } else if self.at("#") && self.nth(1).is("(") {
+                        v.push(self.param_values()?);
+                    } else {
+                        break;
+                    }
                 }
                 if self.at("'") && self.nth(1).is("(") {
                     v.push(self.bump());
