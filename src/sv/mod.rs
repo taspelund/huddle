@@ -107,6 +107,7 @@ impl<'a> Builder<'a> {
                 "typedef" => return self.typedef(),
                 "import" | "export" => return self.import().map(Item::Doc),
                 "modport" => return self.modport().map(Item::Doc),
+                "assert" | "assume" | "cover" | "restrict" => return self.assertion(scope).map(Item::Doc),
                 "clocking" => return self.clocking(Vec::new()).map(Item::Doc),
                 "default" | "global" if self.nth(1).is("clocking") => {
                     let prefix = vec![self.bump(), self.sp()];
@@ -380,6 +381,84 @@ impl<'a> Builder<'a> {
             }
         }
         Ok(self.d.cat(v))
+    }
+
+    /// An immediate assertion, `assert [#0 | final] (expr)`, or a
+    /// concurrent one, `assert property (spec)`, with its action block:
+    /// `;`, a statement, `else` and a statement, or both, laid out like
+    /// the branches of an `if`.
+    fn assertion(&mut self, scope: Scope) -> Parsed<DocId> {
+        let mut v = vec![self.bump()];
+        if self.at("property") || self.at("sequence") || self.at("final") {
+            v.push(self.sp());
+            v.push(self.bump());
+        } else if self.at("#") && self.nth(1).text == "0" {
+            v.push(self.sp());
+            v.push(self.bump());
+            v.push(self.bump());
+        }
+        v.push(self.sp());
+        let open = self.expect("(")?;
+        let (prefix, prop) = self.property_spec()?;
+        let close = self.expect(")")?;
+        // On one line, or with the clock and reset on one line and the
+        // property on the next, inside the parentheses.
+        let mut flat = vec![open];
+        let mut broken = vec![self.d.brk()];
+        if let Some(p) = prefix {
+            flat.extend([p, self.sp()]);
+            broken.extend([p, self.d.brk()]);
+        }
+        flat.extend([prop, close]);
+        broken.push(prop);
+        let flat = self.d.cat(flat);
+        let flat = self.d.flat(flat);
+        let broken = self.d.cat(broken);
+        let broken = self.nest_block(broken);
+        let b = self.d.brk();
+        let broken = self.d.cat(vec![open, broken, b, close]);
+        v.push(self.d.alt(flat, broken));
+        if self.at(";") {
+            v.push(self.bump());
+            return Ok(self.d.cat(v));
+        }
+        // With no pass statement, `else` stays on the assertion's line.
+        let pass = !self.at("else");
+        let pass_block = self.at("begin");
+        if pass {
+            v.push(self.body(scope)?);
+        }
+        if self.at("else") {
+            let ends_line = self.t[self.pos - 1].trailing.is_empty();
+            v.push(if (!pass || pass_block) && ends_line { self.sp() } else { self.d.brk() });
+            v.push(self.bump());
+            v.push(self.body_or_semi(scope)?);
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// A property with its optional clock and reset:
+    /// `@(posedge clk) disable iff (!rst_n) a |-> b`. Returns the clock and
+    /// reset, if any, and the property.
+    fn property_spec(&mut self) -> Parsed<(Option<DocId>, DocId)> {
+        let mut prefix = Vec::new();
+        if self.at("@") {
+            prefix.push(self.timing()?);
+        }
+        if self.at("disable") {
+            if !prefix.is_empty() {
+                prefix.push(self.sp());
+            }
+            prefix.push(self.bump());
+            prefix.push(self.sp());
+            prefix.push(self.expect("iff")?);
+            prefix.push(self.sp());
+            prefix.push(self.paren_expr()?);
+        }
+        let e = self.expr()?;
+        let e = self.edoc(e);
+        let prefix = if prefix.is_empty() { None } else { Some(self.d.cat(prefix)) };
+        Ok((prefix, e))
     }
 
     fn case_stmt(&mut self, scope: Scope) -> Parsed<DocId> {
