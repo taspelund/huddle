@@ -133,6 +133,7 @@ impl<'a> Builder<'a> {
             "block" => self.block_v(label)?,
             "for" if scope == Scope::Module => self.for_generate(label)?,
             "if" if scope == Scope::Module => self.if_generate(label)?,
+            "case" if scope == Scope::Module => self.case_generate(label)?,
             "if" => self.if_v(Some(label))?,
             "case" => self.case_v(Some(label))?,
             "for" | "while" | "loop" => self.loop_v(Some(label))?,
@@ -746,6 +747,57 @@ impl<'a> Builder<'a> {
             v.push(self.generate_body(h)?);
         }
         Ok(self.d.cat(v))
+    }
+
+    /// A VHDL-2008 case-generate: `g : case m generate when [alt :] 0 =>
+    /// ... end generate;`. Each alternative may have declarations before
+    /// `begin`, and an `end [alt];` of its own.
+    fn case_generate(&mut self, label: DocId) -> Parsed<DocId> {
+        let mut head = vec![label, self.bump(), self.sp()];
+        let e = self.vexpr()?;
+        head.push(self.edoc(e));
+        head.push(self.sp());
+        head.push(self.expect("generate")?);
+        let mut alternatives = Vec::new();
+        while self.at("when") {
+            let first = self.begin_item();
+            let mut v = vec![self.bump(), self.d.text(" ")];
+            if self.cur().kind == Kind::Ident && self.nth(1).is(":") {
+                v.push(self.bump());
+                v.push(self.sp());
+                v.push(self.bump());
+                v.push(self.sp());
+            }
+            v.push(self.choices()?);
+            v.push(self.sp());
+            v.push(self.expect("=>")?);
+            let mut entries = self.entries_until(Scope::Module, &["when", "end", "begin"]);
+            if self.at("begin") {
+                let decls = self.assemble(&entries);
+                v.push(self.nest_block(decls));
+                v.push(self.d.brk());
+                v.push(self.bump());
+                entries = self.entries_until(Scope::Module, &["when", "end"]);
+            }
+            let body = self.assemble(&entries);
+            if self.at("end") && !self.nth(1).is("generate") {
+                let (inner, end) = self.end_clause()?;
+                let inner = self.d.cat(vec![body, inner]);
+                v.push(self.nest_block(inner));
+                v.push(self.d.brk());
+                v.push(end);
+            } else {
+                v.push(self.nest_block(body));
+            }
+            alternatives.push(Entry { first, out: Item::Doc(self.d.cat(v)) });
+        }
+        let body = self.assemble(&alternatives);
+        let (inner, end) = self.end_clause()?;
+        let inner = self.d.cat(vec![body, inner]);
+        let nested = self.nest_block(inner);
+        let b = self.d.brk();
+        let head = self.d.cat(head);
+        Ok(self.d.cat(vec![head, nested, b, end]))
     }
 
     /// `u : entity work.foo(rtl) generic map (...) port map (...);`
