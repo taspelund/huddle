@@ -256,6 +256,11 @@ impl<'a> Builder<'a> {
                     let e = self.expr()?;
                     let e = self.edoc(e);
                     let close = self.expect(")")?;
+                    // A macro argument may end with a wait whose statement
+                    // the macro supplies: `DV_SPINWAIT_EXIT(..., wait (x))`.
+                    if self.at(",") || self.at(")") {
+                        return Ok(Item::Doc(self.d.cat(vec![kw, s, open, e, close])));
+                    }
                     let body = self.body_or_semi(scope)?;
                     return Ok(Item::Doc(self.d.cat(vec![kw, s, open, e, close, body])));
                 }

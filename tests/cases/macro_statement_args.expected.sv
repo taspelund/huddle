@@ -6,12 +6,13 @@ module m;
     x = 1;
     `DV_SPINWAIT(wait (integ_fail == 1);, , , "Wait for integrity error timeout");
     `DV_SPINWAIT_EXIT(
-        // TODO: this may be needed in future
-        repeat (req.device_delay) @(`CB);
-        `CB.ready_int <= 1'b1;
-        @(`CB);
-        `CB.ready_int <= 1'b0;,
-        wait (cfg.in_reset))
+      // TODO: this may be needed in future
+      repeat (req.device_delay) @(`CB);
+      `CB.ready_int <= 1'b1;
+      @(`CB);
+      `CB.ready_int <= 1'b0;,
+      wait (cfg.in_reset)
+    )
     `debug($display("ST_RD:  %2d 0x%08x", latched_rd, latched_stalu ? alu_out_q : reg_out);)
     `DV_CHECK_RANDOMIZE_WITH_FATAL(
       jump[i],
