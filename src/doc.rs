@@ -296,10 +296,11 @@ impl<'a> Resolver<'a> {
 
     fn eval(&mut self, id: DocId, ctx: Ctx) -> Frontier {
         let node = &self.doc.nodes[id as usize];
-        let cacheable = matches!(
-            node,
-            Node::Concat(_) | Node::Alt(..) | Node::Fallback(..) | Node::Nest(..) | Node::Flat(_)
-        );
+        // Only choices are cached. A doc is shared only between the two
+        // sides of a choice, so caching choices is enough to evaluate each
+        // shared doc once per context; caching every node as well kept the
+        // frontiers of the whole file alive and roughly doubled peak memory.
+        let cacheable = matches!(node, Node::Alt(..) | Node::Fallback(..));
         if cacheable
             && let Some(f) = self.memo.get(&(id, ctx)) {
                 return f.clone();
