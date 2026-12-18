@@ -27,6 +27,10 @@ fn closes(s: &str) -> bool {
     (s.starts_with("end") && crate::lexer::is_keyword(s)) || matches!(s, "join" | "join_any" | "join_none")
 }
 
+/// The precedence of `+` and `-`. In an index, operators at this level and
+/// tighter are printed without spaces (see `spaces_in_index_arithmetic`).
+pub(crate) const ADDITIVE_PREC: u8 = 11;
+
 fn bin_prec(t: &Token) -> Option<u8> {
     if !matches!(t.kind, Kind::Op | Kind::Keyword) {
         return None;
@@ -41,7 +45,7 @@ fn bin_prec(t: &Token) -> Option<u8> {
         "==" | "!=" | "===" | "!==" | "==?" | "!=?" => 8,
         "<" | "<=" | ">" | ">=" | "inside" | "dist" => 9,
         "<<" | ">>" | "<<<" | ">>>" => 10,
-        "+" | "-" => 11,
+        "+" | "-" => ADDITIVE_PREC,
         "*" | "/" | "%" => 12,
         "**" => 13,
         _ => return None,

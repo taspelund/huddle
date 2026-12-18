@@ -925,7 +925,7 @@ impl<'a> Builder<'a> {
                 }
                 ops.reverse();
                 let first = self.operand(cur);
-                if self.in_index > 0 && prec >= 11 {
+                if self.in_index > 0 && prec >= crate::sv::ADDITIVE_PREC {
                     let mut v = vec![first];
                     for (op, r) in ops {
                         v.push(op.doc);
