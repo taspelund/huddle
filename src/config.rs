@@ -116,8 +116,11 @@ impl Loaded {
 pub fn load_file(path: &Path) -> Result<Loaded> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let config: Config = toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
-    if config.indent_width == 0 || config.max_width < 20 {
-        anyhow::bail!("invalid config {}: indent_width must be > 0 and max_width >= 20", path.display());
+    if config.indent_width == 0 {
+        anyhow::bail!("invalid config {}: indent_width is 0, and must be at least 1", path.display());
+    }
+    if config.max_width < 20 {
+        anyhow::bail!("invalid config {}: max_width is {}, and must be at least 20", path.display(), config.max_width);
     }
     Ok(Loaded { config, path: Some(path.to_path_buf()) })
 }
