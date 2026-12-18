@@ -1719,12 +1719,7 @@ impl<'a> Builder<'a> {
             head.push(self.method_name()?);
         }
         if self.at("(") {
-            let open = self.bump();
-            let mut items = Vec::new();
-            while !self.at(")") && !self.at_eof() {
-                items.push(self.port_item(")")?);
-            }
-            head.push(self.list(open, items, ")", ListStyle::Auto, true)?);
+            head.push(self.tf_ports()?);
         }
         head.push(self.expect(";")?);
         if proto {
@@ -1739,6 +1734,16 @@ impl<'a> Builder<'a> {
         let b = self.d.brk();
         let head = self.d.cat(head);
         Ok(self.d.cat(vec![head, nested, b, end, label]))
+    }
+
+    /// The arguments of a function or task: `(input int a, ref b)`.
+    fn tf_ports(&mut self) -> Parsed<DocId> {
+        let open = self.bump();
+        let mut items = Vec::new();
+        while !self.at(")") && !self.at_eof() {
+            items.push(self.port_item(")")?);
+        }
+        self.list(open, items, ")", ListStyle::Auto, true)
     }
 
     fn method_name(&mut self) -> Parsed<DocId> {
