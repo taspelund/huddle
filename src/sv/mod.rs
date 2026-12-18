@@ -2248,6 +2248,7 @@ impl<'a> Builder<'a> {
         }
         let flat = self.d.cat(flat);
         let flat = self.d.flat(flat);
+        let flat = self.d.fits(flat);
         Ok(self.d.alt(flat, lines))
     }
 

@@ -68,6 +68,8 @@ pub enum Node {
     KeepTogether(i32, DocId),
     /// Overflow inside does not count, as for a long trailing comment.
     IgnoreOverflow(DocId),
+    /// Only the layouts that do not overflow; none if every one does.
+    Fits(DocId),
     /// Only the cheapest layout of the doc, resolved on its own. For docs
     /// followed by a line break, which makes the cheapest layout the best
     /// whatever ends it; resolving them apart lets the resolver free their
@@ -160,6 +162,9 @@ impl Doc {
     pub fn keep_together(&mut self, c: i32, d: DocId) -> DocId {
         self.push(Node::KeepTogether(c, d))
     }
+    pub fn fits(&mut self, d: DocId) -> DocId {
+        self.push(Node::Fits(d))
+    }
     pub fn ignore_overflow(&mut self, d: DocId) -> DocId {
         self.push(Node::IgnoreOverflow(d))
     }
@@ -192,6 +197,7 @@ impl Doc {
             Node::Nest(_, d)
             | Node::Hang(_, d)
             | Node::Hung(d)
+            | Node::Fits(d)
             | Node::Align(d)
             | Node::Flat(d)
             | Node::Cost(_, d)
@@ -541,6 +547,10 @@ impl<'a> Resolver<'a> {
             Node::IgnoreOverflow(d) => {
                 let d = *d;
                 self.eval(d, Ctx { ignore: true, ..ctx }).to_vec()
+            }
+            Node::Fits(d) => {
+                let d = *d;
+                self.eval(d, ctx).iter().filter(|l| l.overflow == 0).cloned().collect()
             }
             Node::Separate(d) => {
                 let mut own = Resolver::new(self.doc, self.width);
