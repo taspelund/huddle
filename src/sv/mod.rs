@@ -1636,22 +1636,7 @@ impl<'a> Builder<'a> {
                 None => cells.push(Some(self.d.cat(vec![name, semi]))),
             }
         } else {
-            let mut v = Vec::new();
-            for (k, (name, value, comma)) in decls.into_iter().enumerate() {
-                if k > 0 {
-                    v.push(self.sp());
-                }
-                v.push(name);
-                if let Some(val) = value {
-                    v.push(self.sp());
-                    v.push(val);
-                }
-                if let Some(c) = comma {
-                    v.push(c);
-                }
-            }
-            v.push(semi);
-            cells.push(Some(self.d.cat(v)));
+            cells.push(Some(self.declarators(decls, semi)));
         }
         Ok(Item::Row(kind, cells))
     }
@@ -1677,6 +1662,13 @@ impl<'a> Builder<'a> {
             cells.push(Some(self.d.cat(vec![value.unwrap(), semi])));
             return Ok(Item::Row(RowKind::Param, cells));
         }
+        cells.push(Some(self.declarators(decls, semi)));
+        Ok(Item::Row(RowKind::Param, cells))
+    }
+
+    /// The names of a declaration, each with its value and comma, and the
+    /// `;` after them: `a = 1, b = 2;`.
+    fn declarators(&mut self, decls: Vec<(DocId, Option<DocId>, Option<DocId>)>, semi: DocId) -> DocId {
         let mut v = Vec::new();
         for (k, (name, value, comma)) in decls.into_iter().enumerate() {
             if k > 0 {
@@ -1692,8 +1684,7 @@ impl<'a> Builder<'a> {
             }
         }
         v.push(semi);
-        cells.push(Some(self.d.cat(v)));
-        Ok(Item::Row(RowKind::Param, cells))
+        self.d.cat(v)
     }
 
     fn typedef(&mut self) -> Parsed<Item> {
