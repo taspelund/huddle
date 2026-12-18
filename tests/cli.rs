@@ -81,3 +81,16 @@ fn stdin_uses_the_config_of_stdin_filepath() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "module m;\n    assign a = b;\nendmodule\n");
 }
+
+#[test]
+fn latin1_file_is_formatted_and_keeps_its_bytes() {
+    let root = tempdir("latin1");
+    // "Größe" and "é" in Latin-1, which is not valid UTF-8.
+    let src = b"-- Gr\xf6\xdfe\nentity e is port(a:in bit -- \xe9\n);end;\n";
+    std::fs::write(root.join("e.vhd"), src).unwrap();
+
+    let (code, _, stderr) = hdlfmt(&["e.vhd"], &root);
+    assert_eq!(code, 0, "{stderr}");
+    let expected = b"-- Gr\xf6\xdfe\nentity e is\n  port (\n    a : in bit  -- \xe9\n  );\nend;\n";
+    assert_eq!(std::fs::read(root.join("e.vhd")).unwrap(), expected);
+}

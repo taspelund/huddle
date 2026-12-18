@@ -56,6 +56,34 @@ fn config_for(cli: &Cli, path: &Path) -> Result<Loaded> {
     }
 }
 
+/// How a source file's bytes map to text.
+#[derive(Clone, Copy)]
+enum Encoding {
+    Utf8,
+    /// Each byte is one character. VHDL's character set is Latin-1, and
+    /// older Verilog files often have Latin-1 comments.
+    Latin1,
+}
+
+/// Reads bytes as UTF-8 if they are valid UTF-8, and as Latin-1
+/// otherwise. Latin-1 maps every byte to a character, so no file is
+/// refused, and `encode` gives back the same bytes.
+fn decode(bytes: Vec<u8>) -> (String, Encoding) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, Encoding::Utf8),
+        Err(e) => (e.into_bytes().into_iter().map(char::from).collect(), Encoding::Latin1),
+    }
+}
+
+fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Utf8 => text.as_bytes().to_vec(),
+        // expect(): every character of the output comes from the input,
+        // which `decode` made of Latin-1 characters, or is ASCII.
+        Encoding::Latin1 => text.chars().map(|c| u8::try_from(c).expect("output character outside Latin-1")).collect(),
+    }
+}
+
 enum Outcome {
     Unchanged,
     Changed,
@@ -71,8 +99,9 @@ fn report_warnings(cli: &Cli, name: &str, warnings: &[String]) {
 }
 
 fn run_stdin(cli: &Cli) -> Result<bool> {
-    let mut src = String::new();
-    std::io::stdin().read_to_string(&mut src)?;
+    let mut bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut bytes)?;
+    let (src, encoding) = decode(bytes);
     let path = cli.stdin_filepath.clone().unwrap_or_else(|| PathBuf::from("."));
     let lang = match cli.lang {
         Some(LangArg::Sv) => Lang::SystemVerilog,
@@ -89,14 +118,15 @@ fn run_stdin(cli: &Cli) -> Result<bool> {
     if cli.check {
         return Ok(out.text == src);
     }
-    std::io::stdout().write_all(out.text.as_bytes())?;
+    std::io::stdout().write_all(&encode(&out.text, encoding))?;
     Ok(true)
 }
 
 fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
     let name = path.display().to_string();
     let result = (|| -> Result<Outcome> {
-        let src = std::fs::read_to_string(path).with_context(|| format!("reading {name}"))?;
+        let bytes = std::fs::read(path).with_context(|| format!("reading {name}"))?;
+        let (src, encoding) = decode(bytes);
         let loaded = config_for(cli, path)?;
         let out = format(&src, lang, &loaded.config).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
         report_warnings(cli, &name, &out.warnings);
@@ -109,7 +139,7 @@ fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
         if cli.check {
             println!("{name}");
         } else {
-            write_in_place(path, &out.text).with_context(|| format!("writing {name}"))?;
+            write_in_place(path, &encode(&out.text, encoding)).with_context(|| format!("writing {name}"))?;
         }
         Ok(Outcome::Changed)
     })();
@@ -125,7 +155,7 @@ fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
 /// next to it and renaming it over the original, so that an interrupted
 /// run never leaves a half-written file. A symlink is followed, not
 /// replaced, and the file keeps its permissions.
-fn write_in_place(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_in_place(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let path = std::fs::canonicalize(path)?;
     let permissions = std::fs::metadata(&path)?.permissions();
     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
