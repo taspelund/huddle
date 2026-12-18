@@ -96,6 +96,22 @@ impl<'a> Builder<'a> {
             };
             return Ok(Item::Doc(self.d.cat(vec![name, colon, s, stmt])));
         }
+        // A macro that expands to an attribute, on the line of the
+        // declaration it applies to: `FORMAL_KEEP reg x;`.
+        let next = self.nth(1);
+        if t.kind == Kind::Macro
+            && !next.own_line
+            && next.kind == Kind::Keyword
+            && (DIRECTIONS.contains(&next.text.as_str()) || TYPE_KEYWORDS.contains(&next.text.as_str()))
+        {
+            let m = self.bump();
+            let s = self.sp();
+            let decl = match self.decl()? {
+                Item::Doc(d) => d,
+                Item::Row(_, cells) => self.join_row(&cells),
+            };
+            return Ok(Item::Doc(self.d.cat(vec![m, s, decl])));
+        }
         if t.kind == Kind::Keyword {
             match t.text.as_str() {
                 "module" | "macromodule" | "interface" | "program" => return self.module().map(Item::Doc),
