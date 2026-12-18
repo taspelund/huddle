@@ -1073,7 +1073,9 @@ impl<'a> P<'a> {
             || (t.kind == Kind::Keyword && matches!(w.as_str(), "and" | "or" | "nand" | "nor" | "xor" | "xnor"))
         {
             let op = self.op();
-            // Signs bind looser than `*`; a unary operand is enough here.
+            // A sign applies to a whole term, so `-a * b` is `-(a * b)`: its
+            // operand takes in the multiplying operators, which bind
+            // tighter than 5. Other unary operators take a unary operand.
             let e = if matches!(w.as_str(), "+" | "-") { self.vbinary(5)? } else { self.vunary()? };
             return Ok(E::Un(op, Box::new(e)));
         }
