@@ -96,6 +96,23 @@ impl<'a> Builder<'a> {
                 "typedef" => return self.typedef(),
                 "import" | "export" => return self.import().map(Item::Doc),
                 "modport" => return self.modport().map(Item::Doc),
+                "clocking" => return self.clocking(Vec::new()).map(Item::Doc),
+                "default" | "global" if self.nth(1).is("clocking") => {
+                    let prefix = vec![self.bump(), self.sp()];
+                    return self.clocking(prefix).map(Item::Doc);
+                }
+                // `default input #1 output #2;` in a clocking block.
+                "default" if self.nth(1).is("input") || self.nth(1).is("output") => {
+                    let mut v = vec![self.bump()];
+                    while self.at("input") || self.at("output") {
+                        v.push(self.sp());
+                        v.push(self.bump());
+                        v.push(self.sp());
+                        v.push(self.timing()?);
+                    }
+                    v.push(self.expect(";")?);
+                    return Ok(Item::Doc(self.d.cat(v)));
+                }
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "return" => {
                     let kw = self.bump();
@@ -584,6 +601,29 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(v))
     }
 
+    /// `[default|global] clocking [name] @(event); ... endclocking`, with
+    /// `default` or `global` already in `prefix`.
+    fn clocking(&mut self, prefix: Vec<DocId>) -> Parsed<DocId> {
+        let mut head = prefix;
+        head.push(self.bump());
+        if self.cur().kind == Kind::Ident {
+            head.push(self.sp());
+            head.push(self.bump());
+        }
+        head.push(self.sp());
+        head.push(self.timing()?);
+        head.push(self.expect(";")?);
+        let entries = self.entries_until(Scope::Module, &["endclocking"]);
+        let body = self.assemble(&entries);
+        let (inner, end) = self.expect_close("endclocking", CloserPlace::NewLine)?;
+        let label = self.end_label()?;
+        let inner = self.d.cat(vec![body, inner]);
+        let nested = self.nest_block(inner);
+        let b = self.d.brk();
+        let head = self.d.cat(head);
+        Ok(self.d.cat(vec![head, nested, b, end, label]))
+    }
+
     fn generate(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let entries = self.entries_until(Scope::Module, &["endgenerate"]);
@@ -888,7 +928,15 @@ impl<'a> Builder<'a> {
     }
 
     fn decl(&mut self) -> Parsed<Item> {
-        let dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
+        let mut dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
+        // A clocking block signal's skew, as in `input #1step a;`.
+        if let Some(d) = dir
+            && (self.at("#") || self.at("@"))
+        {
+            let s = self.sp();
+            let skew = self.timing()?;
+            dir = Some(self.d.cat(vec![d, s, skew]));
+        }
         let ty = self.type_cell()?;
         let mut decls = Vec::new();
         loop {
