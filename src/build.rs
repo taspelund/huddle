@@ -725,7 +725,7 @@ impl<'a> Builder<'a> {
         let start = self.pos;
         let skip = self.skip;
         let warnings = self.warnings.len();
-        let furthest = std::mem::replace(&mut self.furthest, start);
+        let furthest = std::mem::replace(&mut self.furthest, start.saturating_sub(1));
         let reason = match parse(self) {
             Ok(o) if self.pos > start && self.groups_complete(start, self.pos) => {
                 self.furthest = self.furthest.max(furthest);

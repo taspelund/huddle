@@ -2218,9 +2218,13 @@ impl<'a> Builder<'a> {
             }
             let first = self.begin_item();
             let out = self.sv_item(scope)?;
+            // Stop at once, before reading on past the argument.
+            if self.warnings.len() > warnings {
+                return Err(());
+            }
             entries.push(Entry { first, out });
         }
-        if entries.is_empty() || self.warnings.len() > warnings {
+        if entries.is_empty() {
             return Err(());
         }
         let docs = self.finish_entries(&entries);

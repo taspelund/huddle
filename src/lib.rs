@@ -214,7 +214,7 @@ mod tests {
         // warnings must not be reported.
         let src = "module m;\n`ifdef A\n  always_ff @(posedge a) begin\n`else\n  always_ff @(posedge b) begin\n`endif\n    x <= y;\n  end\nendmodule\n";
         let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
-        assert_eq!(out.warnings, ["line 1: kept as written (unsupported syntax, stopped at the end of the file)"]);
+        assert_eq!(out.warnings, ["line 1: kept as written (unsupported syntax, stopped at `endmodule` on line 9)"]);
     }
 
     #[test]
@@ -223,5 +223,14 @@ mod tests {
         let src = "module m;\n  initial begin\n    `error(a) \"msg\"\n  end\nendmodule\n";
         let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
         assert_eq!(out.warnings, ["line 3: kept as written (unsupported syntax, stopped at `\"msg\"` on line 3)"]);
+    }
+
+    #[test]
+    fn warning_in_macro_argument_names_where_the_argument_stopped() {
+        // The `if` has no statement; reading the argument as statements
+        // must not run on past the call.
+        let src = "module m;\n  initial begin\n    `M(a = 1;,\n      if (done))\n    x = 1;\n  end\nendmodule\n";
+        let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
+        assert_eq!(out.warnings, ["line 3: kept as written (unsupported syntax, stopped at `)` on line 4)"]);
     }
 }
