@@ -218,6 +218,34 @@ mod tests {
     }
 
     #[test]
+    fn check_same_reports_the_first_difference() {
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(check_same(strings(&["t:a", "t:+", "t:b"]), strings(&["t:a", "t:+", "t:b"])).is_ok());
+        let changed = check_same(strings(&["t:a", "t:+", "t:b"]), strings(&["t:a", "t:-", "t:b"])).unwrap_err();
+        assert_eq!(
+            changed.to_string(),
+            "internal error: formatting would change the code (element 1: \"t:+\" became \"t:-\"); file left unchanged"
+        );
+        let added = check_same(strings(&["t:a"]), strings(&["t:a", "c:x"])).unwrap_err();
+        assert!(added.to_string().contains("element 1: \"<end>\" became \"c:x\""), "{added}");
+    }
+
+    #[test]
+    fn fingerprint_ignores_keyword_case_and_comment_layout() {
+        let vhdl = |s: &str| token::fingerprint(&lexer::lex_vhdl(s).unwrap()).collect::<Vec<_>>();
+        let sv = |s: &str| token::fingerprint(&lexer::lex(s, true).unwrap()).collect::<Vec<_>>();
+        let base = vhdl("signal a : bit; -- note\n");
+        assert_eq!(base, ["t:signal", "t:a", "t::", "t:bit", "t:;", "c:-- note", "t:"]);
+        assert_eq!(vhdl("SIGNAL a : bit;   -- note\n"), base);
+        // Identifiers keep their case, even in VHDL.
+        assert_ne!(vhdl("signal A : bit; -- note\n"), base);
+        assert_ne!(vhdl("signal a : bit;\n"), base);
+        // Indentation and blank lines inside a block comment do not count.
+        assert_eq!(sv("/* a\n\n   b */ x\n"), sv("/* a\n b */ x\n"));
+        assert_ne!(sv("/* a b */ x\n"), sv("/* a c */ x\n"));
+    }
+
+    #[test]
     fn warning_names_the_token_after_a_closing_paren() {
         // The call parses up to its `)`; the parser stops at the string.
         let src = "module m;\n  initial begin\n    `error(a) \"msg\"\n  end\nendmodule\n";

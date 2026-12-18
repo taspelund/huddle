@@ -229,6 +229,16 @@ fn out_of_range_config_values_are_errors() {
 }
 
 #[test]
+fn smallest_allowed_config_values_are_accepted() {
+    let root = tempdir("range-min");
+    std::fs::write(root.join("hdlfmt.toml"), "max_width = 20\nindent_width = 1\n").unwrap();
+    std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
+    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), "module m;\n assign a = b;\nendmodule\n");
+}
+
+#[test]
 fn invalid_enum_value_in_config_is_an_error() {
     let root = tempdir("bad-enum");
     std::fs::write(root.join("hdlfmt.toml"), "port_list = \"diagonal\"\n").unwrap();
@@ -307,12 +317,12 @@ fn naming_a_missing_path_is_an_error() {
 #[test]
 fn a_file_that_does_not_lex_is_left_alone_and_the_rest_are_formatted() {
     let root = tempdir("lex-error");
-    let broken = "module m; /* never closed\n";
+    let broken = "module m;\n\n  /* never closed\n";
     std::fs::write(root.join("broken.sv"), broken).unwrap();
     std::fs::write(root.join("ok.sv"), UNFORMATTED).unwrap();
     let (code, _, stderr) = hdlfmt(&["."], &root);
     assert_eq!(code, 2);
-    assert!(stderr.contains("broken.sv: line 1: unterminated block comment"), "{stderr}");
+    assert!(stderr.contains("broken.sv: line 3: unterminated block comment"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("broken.sv")).unwrap(), broken);
     assert_eq!(std::fs::read_to_string(root.join("ok.sv")).unwrap(), FORMATTED);
 }
@@ -344,6 +354,17 @@ fn strict_makes_unsupported_syntax_an_error_and_writes_nothing() {
     assert_eq!(code, 2);
     assert!(stderr.contains("--strict"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), unformatted_unsupported);
+}
+
+#[test]
+fn strict_on_stdin_fails_only_for_unsupported_syntax() {
+    let root = tempdir("stdin-strict");
+    let (code, stdout, stderr) = hdlfmt_stdin(&["--strict"], &root, UNSUPPORTED.as_bytes());
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty() && stderr.contains("--strict"), "{stderr}");
+    let (code, stdout, stderr) = hdlfmt_stdin(&["--strict"], &root, UNFORMATTED.as_bytes());
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED);
 }
 
 #[test]
