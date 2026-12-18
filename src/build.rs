@@ -1066,6 +1066,23 @@ impl<'a> Builder<'a> {
         self.d.cat(vec![c, q, s, a])
     }
 
+    /// `item` after a space, or at the start of a line at continuation
+    /// indent: a place where a long list may wrap. `start` is the token
+    /// `item` starts at. A comment on its own line in front of it takes the
+    /// line break, which keeps the comment at continuation indent, where a
+    /// first pass that wrapped here put it.
+    pub(crate) fn wrap(&mut self, start: usize, item: DocId) -> DocId {
+        let b = self.d.brk();
+        let broken = self.d.cat(vec![b, item]);
+        let broken = self.d.nest(self.cont, broken);
+        if self.t[start].leading.first().is_some_and(|c| c.own_line) {
+            return broken;
+        }
+        let s = self.sp();
+        let same = self.d.cat(vec![s, item]);
+        self.d.alt(same, broken)
+    }
+
     /// `next`, a token, after a space, or at the start of a line at
     /// continuation indent. A comment on its own line in front of `next`
     /// rules out the space: its line break would put the comment at the

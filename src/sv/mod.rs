@@ -26,6 +26,8 @@ const OPENERS: &[&str] = &[
 /// One name of a declaration, with its value and the comma after it.
 #[derive(Clone, Copy)]
 struct Declarator {
+    /// The token the name starts at.
+    start: usize,
     name: DocId,
     value: Option<DocId>,
     comma: Option<DocId>,
@@ -1662,9 +1664,10 @@ impl<'a> Builder<'a> {
     fn declarator_list(&mut self) -> Parsed<Vec<Declarator>> {
         let mut decls = Vec::new();
         loop {
+            let start = self.pos;
             let (name, value) = self.declarator()?;
             let comma = self.eat(",");
-            decls.push(Declarator { name, value, comma });
+            decls.push(Declarator { start, name, value, comma });
             if comma.is_none() {
                 return Ok(decls);
             }
@@ -1676,13 +1679,7 @@ impl<'a> Builder<'a> {
     /// continuation indent, rather than inside a value.
     fn declarators(&mut self, decls: Vec<Declarator>, semi: DocId) -> DocId {
         let mut v = Vec::new();
-        for (k, Declarator { name, value, comma }) in decls.into_iter().enumerate() {
-            if k > 0 {
-                let s = self.sp();
-                let b = self.d.brk();
-                let b = self.d.nest(self.cont, b);
-                v.push(self.d.alt(s, b));
-            }
+        for (k, Declarator { start, name, value, comma }) in decls.into_iter().enumerate() {
             let mut one = vec![name];
             if let Some(val) = value {
                 one.push(self.sp());
@@ -1692,7 +1689,8 @@ impl<'a> Builder<'a> {
                 one.push(c);
             }
             let one = self.d.cat(one);
-            v.push(self.d.keep_together(crate::build::KEEP_TOGETHER, one));
+            let one = self.d.keep_together(crate::build::KEEP_TOGETHER, one);
+            v.push(if k > 0 { self.wrap(start, one) } else { one });
         }
         v.push(semi);
         self.d.cat(v)

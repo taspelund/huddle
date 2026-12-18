@@ -438,18 +438,12 @@ impl<'a> Builder<'a> {
     /// The names before the `:` of a declaration: `a, b, c`. Lines wrap
     /// after a comma, at continuation indent.
     fn names(&mut self) -> Parsed<DocId> {
-        let mut names = Vec::new();
-        loop {
-            names.push(self.ident()?);
-            if self.at(",") {
-                names.push(self.bump());
-                let s = self.sp();
-                let b = self.d.brk();
-                let b = self.d.nest(self.cont, b);
-                names.push(self.d.alt(s, b));
-            } else {
-                break;
-            }
+        let mut names = vec![self.ident()?];
+        while self.at(",") {
+            names.push(self.bump());
+            let start = self.pos;
+            let name = self.ident()?;
+            names.push(self.wrap(start, name));
         }
         Ok(self.d.cat(names))
     }
@@ -1425,13 +1419,12 @@ impl<'a> Builder<'a> {
         while self.at("|") {
             // Choices that wrap continue at continuation indent, so they
             // do not line up with the `when` in front of them.
+            let start = self.pos;
+            let bar = self.bump();
             let s = self.sp();
-            let b = self.d.brk();
-            let b = self.d.nest(self.cont, b);
-            v.push(self.d.alt(s, b));
-            v.push(self.bump());
-            v.push(self.sp());
-            v.push(self.vrange()?);
+            let choice = self.vrange()?;
+            let choice = self.d.cat(vec![bar, s, choice]);
+            v.push(self.wrap(start, choice));
         }
         Ok(self.d.cat(v))
     }
