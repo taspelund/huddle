@@ -1119,14 +1119,15 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(v))
     }
 
-    /// Comments before the current keyword (`elsif`, `else`, `when`),
-    /// indented with the statements before it. The keyword itself is then
-    /// emitted without them.
+    /// Comments before the current keyword (`elsif` or `else`), at the
+    /// keyword's indentation, since they describe the branch it starts, as
+    /// in SystemVerilog and before the `when` of a case. The keyword
+    /// itself is then emitted without them.
     fn comments_before_keyword(&mut self) -> DocId {
         let i = self.pos;
-        let (inner, _) = self.close_parts(i, CloserPlace::NewLine);
+        let (comments, _) = self.close_parts(i, CloserPlace::NewLine);
         self.skip = Some(i);
-        self.nest_block(inner)
+        comments
     }
 
     fn case_v(&mut self, label: Option<DocId>) -> Parsed<DocId> {
