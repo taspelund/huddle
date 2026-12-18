@@ -91,8 +91,9 @@ warning: rtl/top.sv: line 120: unsupported syntax, kept as written (stopped at `
 ## Status
 
 Experimental. Tested on 817 SystemVerilog/Verilog files (Ibex, picorv32,
-verilog-axi) and 352 VHDL files (neorv32, Open Logic): no file changes its
-tokens, and formatting the output again changes nothing.
+verilog-axi) and 352 VHDL files (neorv32, Open Logic) under six configs: no
+file changes its tokens, and formatting the output again changes nothing.
+`scripts/corpus.sh` runs this check.
 
 Known limitations:
 
@@ -111,3 +112,8 @@ Known limitations:
 optional `NAME.toml`, compared with `NAME.expected.ext`, which must also be
 stable) and CLI tests for config discovery and `--check`. `BLESS=1 cargo
 test --test cases` rewrites the expected files.
+
+`scripts/corpus.sh` clones the projects above at fixed commits (once, into
+`~/.cache/hdlfmt-corpus`), formats them under several configs, and fails if
+any file's code would change or a second pass changes it. It takes about
+half a minute after the first clone.
