@@ -880,33 +880,46 @@ impl<'a> Builder<'a> {
         if self.at("*") {
             v.push(self.bump());
         } else {
+            // Long event lists wrap before `or` or after a comma.
+            v.push(self.event()?);
             loop {
-                if self.at_any(&["posedge", "negedge", "edge"]) {
-                    v.push(self.bump());
-                    v.push(self.sp());
-                }
-                let e = self.expr()?;
-                v.push(self.edoc(e));
-                if self.at("iff") {
-                    v.push(self.sp());
-                    v.push(self.bump());
-                    v.push(self.sp());
-                    let e = self.expr()?;
-                    v.push(self.edoc(e));
-                }
                 if self.at("or") {
-                    v.push(self.sp());
-                    v.push(self.bump());
-                    v.push(self.sp());
+                    let start = self.pos;
+                    let or = self.bump();
+                    let s = self.sp();
+                    let e = self.event()?;
+                    let item = self.d.cat(vec![or, s, e]);
+                    v.push(self.wrap(start, item));
                 } else if self.at(",") {
                     v.push(self.bump());
-                    v.push(self.sp());
+                    let start = self.pos;
+                    let e = self.event()?;
+                    v.push(self.wrap(start, e));
                 } else {
                     break;
                 }
             }
         }
         v.push(self.expect(")")?);
+        Ok(self.d.cat(v))
+    }
+
+    /// One event of an event control: `[posedge] e [iff cond]`.
+    fn event(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        if self.at_any(&["posedge", "negedge", "edge"]) {
+            v.push(self.bump());
+            v.push(self.sp());
+        }
+        let e = self.expr()?;
+        v.push(self.edoc(e));
+        if self.at("iff") {
+            v.push(self.sp());
+            v.push(self.bump());
+            v.push(self.sp());
+            let e = self.expr()?;
+            v.push(self.edoc(e));
+        }
         Ok(self.d.cat(v))
     }
 
