@@ -96,6 +96,10 @@ struct Lexer<'a> {
     b: &'a [u8],
     i: usize,
     line_start: usize,
+    /// The last offset `col` measured and its column. Measuring the next
+    /// token on the same line starts from there, so that a long line is
+    /// not scanned again from its start for every token.
+    last_col: std::cell::Cell<(usize, u32)>,
     tokens: Vec<Token>,
     pending: Vec<Comment>,
     /// Newlines seen since the last token or comment.
@@ -151,7 +155,14 @@ fn is_ident(c: u8) -> bool {
 
 impl<'a> Lexer<'a> {
     fn col(&self, at: usize) -> u32 {
-        columns(&self.src[self.line_start..at])
+        let (last, last_col) = self.last_col.get();
+        let col = if (self.line_start..=at).contains(&last) {
+            columns_after(last_col, &self.src[last..at])
+        } else {
+            columns(&self.src[self.line_start..at])
+        };
+        self.last_col.set((at, col));
+        col
     }
 
     /// Blank lines since the last token or comment: one newline ends the
@@ -694,8 +705,12 @@ fn is_bit_string_base(w: &str) -> bool {
 /// verilog-mode (which mixes tabs and spaces) assume, so a line keeps the
 /// place its author most likely saw it at.
 pub fn columns(s: &str) -> u32 {
+    columns_after(0, s)
+}
+
+/// The column after `s`, printed starting at column `col`.
+fn columns_after(mut col: u32, s: &str) -> u32 {
     const TAB_WIDTH: u32 = 8;
-    let mut col = 0;
     for c in s.chars() {
         col = if c == '\t' { (col / TAB_WIDTH + 1) * TAB_WIDTH } else { col + 1 };
     }
@@ -709,6 +724,7 @@ pub fn lex_vhdl(src: &str) -> Result<Vec<Token>, LexError> {
         b: src.as_bytes(),
         i: 0,
         line_start: 0,
+        last_col: std::cell::Cell::new((0, 0)),
         tokens: Vec::new(),
         pending: Vec::new(),
         newlines: 0,
@@ -724,6 +740,7 @@ pub fn lex(src: &str, sv: bool) -> Result<Vec<Token>, LexError> {
         b: src.as_bytes(),
         i: 0,
         line_start: 0,
+        last_col: std::cell::Cell::new((0, 0)),
         tokens: Vec::new(),
         pending: Vec::new(),
         newlines: 0,
