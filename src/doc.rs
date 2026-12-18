@@ -195,7 +195,7 @@ impl Doc {
 
 /// Where the current line stands.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-enum St {
+enum LineState {
     /// Text was printed on this line.
     Mid,
     /// Nothing was printed on this line yet.
@@ -209,11 +209,12 @@ struct Ctx {
     col: u32,
     indent: u32,
     flat: bool,
-    st: St,
+    st: LineState,
     ignore: bool,
 }
 
-enum R {
+/// What a chosen layout prints.
+enum Print {
     Nil,
     Text(DocId),
     Raw(DocId, u32),
@@ -222,7 +223,7 @@ enum R {
     Indent(u32),
     SpaceBeforeNext,
     Rendered(Rendered),
-    Cat(Rc<R>, Rc<R>),
+    Cat(Rc<Print>, Rc<Print>),
 }
 
 /// The output of a `Node::Separate`, rendered when it was resolved, with
@@ -233,36 +234,39 @@ struct Rendered {
     space_before_next: bool,
 }
 
+/// One way to lay out a doc, and what it costs.
 #[derive(Clone)]
-struct Lay {
-    bad: u32,
+struct Layout {
+    /// How far text runs past the page width, plus a penalty for each line
+    /// that does. Compared before `cost`.
+    overflow: u32,
     /// Line cost in half lines: 2 per line plus penalties.
-    pen: i32,
+    cost: i32,
     lines: u32,
     col: u32,
-    st: St,
-    r: Rc<R>,
+    st: LineState,
+    print: Rc<Print>,
 }
 
-impl Lay {
+impl Layout {
     fn key(&self) -> (u32, i32) {
-        (self.bad, self.pen)
+        (self.overflow, self.cost)
     }
 
     /// This layout followed by `next`.
-    fn then(self, next: Lay) -> Lay {
-        Lay {
-            bad: self.bad + next.bad,
-            pen: self.pen + next.pen,
+    fn then(self, next: Layout) -> Layout {
+        Layout {
+            overflow: self.overflow + next.overflow,
+            cost: self.cost + next.cost,
             lines: self.lines + next.lines,
             col: next.col,
             st: next.st,
-            r: Rc::new(R::Cat(self.r, next.r)),
+            print: Rc::new(Print::Cat(self.print, next.print)),
         }
     }
 }
 
-type Frontier = Rc<Vec<Lay>>;
+type Frontier = Rc<Vec<Layout>>;
 
 pub struct Resolver<'a> {
     doc: &'a Doc,
@@ -270,15 +274,15 @@ pub struct Resolver<'a> {
     memo: FxHashMap<(DocId, Ctx), Frontier>,
 }
 
-fn prune(mut v: Vec<Lay>) -> Vec<Lay> {
+fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
     if v.len() <= 1 {
         return v;
     }
     v.sort_by(|a, b| {
-        (a.st, a.col, a.bad, a.pen).cmp(&(b.st, b.col, b.bad, b.pen))
+        (a.st, a.col, a.overflow, a.cost).cmp(&(b.st, b.col, b.overflow, b.cost))
     });
-    let mut out: Vec<Lay> = Vec::with_capacity(v.len().min(8));
-    let mut best: Option<(St, (u32, i32))> = None;
+    let mut out: Vec<Layout> = Vec::with_capacity(v.len().min(8));
+    let mut best: Option<(LineState, (u32, i32))> = None;
     for l in v {
         let keep = match best {
             Some((st, k)) if st == l.st => l.key() < k,
@@ -310,13 +314,13 @@ impl<'a> Resolver<'a> {
     }
 
     /// The line break owed after a line comment, taken before text.
-    fn due_newline(&self, ctx: Ctx) -> (Option<Lay>, Ctx) {
-        if ctx.st != St::Due {
+    fn due_newline(&self, ctx: Ctx) -> (Option<Layout>, Ctx) {
+        if ctx.st != LineState::Due {
             return (None, ctx);
         }
-        let pen = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-        let l = Lay { bad: 0, pen, lines: 1, col: ctx.indent, st: St::Bol, r: Rc::new(R::Nl(ctx.indent)) };
-        (Some(l), Ctx { col: ctx.indent, st: St::Bol, ..ctx })
+        let cost = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+        let l = Layout { overflow: 0, cost, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
+        (Some(l), Ctx { col: ctx.indent, st: LineState::Bol, ..ctx })
     }
 
     fn eval(&mut self, id: DocId, ctx: Ctx) -> Frontier {
@@ -331,24 +335,24 @@ impl<'a> Resolver<'a> {
                 return f.clone();
             }
         let doc = self.doc;
-        let res: Vec<Lay> = match &doc.nodes[id as usize] {
-            Node::Text(t) if ctx.st != St::Mid && &**t == " " => {
+        let res: Vec<Layout> = match &doc.nodes[id as usize] {
+            Node::Text(t) if ctx.st != LineState::Mid && &**t == " " => {
                 // A separating space at the start of a line (or after a line
                 // comment) is not printed. Wider runs of spaces are
                 // alignment padding and stay.
-                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st: ctx.st, r: Rc::new(R::Nil) }]
+                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::Nil) }]
             }
             Node::Text(_) => {
                 let w = doc.widths[id as usize];
                 let (pre, ctx) = self.due_newline(ctx);
                 let end = ctx.col + w;
-                let mut l = Lay {
-                    bad: self.overflow(ctx, ctx.col, end),
-                    pen: 0,
+                let mut l = Layout {
+                    overflow: self.overflow(ctx, ctx.col, end),
+                    cost: 0,
                     lines: 0,
                     col: end,
-                    st: if w == 0 { ctx.st } else { St::Mid },
-                    r: Rc::new(R::Text(id)),
+                    st: if w == 0 { ctx.st } else { LineState::Mid },
+                    print: Rc::new(Print::Text(id)),
                 };
                 if let Some(p) = pre {
                     l = p.then(l);
@@ -357,19 +361,19 @@ impl<'a> Resolver<'a> {
             }
             Node::Raw(lines) => {
                 let (pre, ctx) = self.due_newline(ctx);
-                let mut bad = 0;
+                let mut overflow = 0;
                 let mut end = ctx.col;
                 for (i, (rel, s)) in lines.iter().enumerate() {
                     let start = if i == 0 { ctx.col } else { (ctx.col as i32 + rel).max(0) as u32 };
                     end = start + text_width(s);
-                    bad += self.overflow(ctx, if i == 0 { start } else { 0 }, end);
+                    overflow += self.overflow(ctx, if i == 0 { start } else { 0 }, end);
                 }
                 let n = lines.len() as u32 - 1;
-                let mut pen = 2 * n as i32;
+                let mut cost = 2 * n as i32;
                 if ctx.flat {
-                    pen += FORCED_IN_FLAT;
+                    cost += FORCED_IN_FLAT;
                 }
-                let l = Lay { bad, pen, lines: n, col: end, st: St::Mid, r: Rc::new(R::Raw(id, ctx.col)) };
+                let l = Layout { overflow, cost, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -377,78 +381,78 @@ impl<'a> Resolver<'a> {
             }
             Node::Verbatim(lines) => {
                 let (pre, ctx) = self.due_newline(ctx);
-                let mut bad = 0;
+                let mut overflow = 0;
                 let mut end = ctx.col;
                 for (i, l) in lines.iter().enumerate() {
                     let start = if i == 0 { ctx.col } else { 0 };
                     end = start + text_width(l);
-                    bad += self.overflow(ctx, start, end);
+                    overflow += self.overflow(ctx, start, end);
                 }
                 let n = lines.len() as u32 - 1;
-                let pen = 2 * n as i32 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-                let l = Lay { bad, pen, lines: n, col: end, st: St::Mid, r: Rc::new(R::Verbatim(id)) };
+                let cost = 2 * n as i32 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                let l = Layout { overflow, cost, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
                 }]
             }
             Node::EndLine => {
-                let st = if ctx.st == St::Mid { St::Due } else { ctx.st };
-                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st, r: Rc::new(R::Nil) }]
+                let st = if ctx.st == LineState::Mid { LineState::Due } else { ctx.st };
+                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st, print: Rc::new(Print::Nil) }]
             }
             Node::SpaceBeforeNext => {
-                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st: ctx.st, r: Rc::new(R::SpaceBeforeNext) }]
+                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
             }
             Node::Break { forced } => match ctx.st {
-                St::Bol => vec![Lay {
-                    bad: 0,
-                    pen: 0,
+                LineState::Bol => vec![Layout {
+                    overflow: 0,
+                    cost: 0,
                     lines: 0,
                     col: ctx.indent,
-                    st: St::Bol,
-                    r: Rc::new(R::Indent(ctx.indent)),
+                    st: LineState::Bol,
+                    print: Rc::new(Print::Indent(ctx.indent)),
                 }],
-                St::Mid if ctx.flat && !forced => vec![],
+                LineState::Mid if ctx.flat && !forced => vec![],
                 _ => {
-                    let pen = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-                    vec![Lay { bad: 0, pen, lines: 1, col: ctx.indent, st: St::Bol, r: Rc::new(R::Nl(ctx.indent)) }]
+                    let cost = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                    vec![Layout { overflow: 0, cost, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
                 }
             },
             Node::Blank(blank) => {
                 let extra = if ctx.flat { FORCED_IN_FLAT } else { 0 };
                 // At the start of a line, the line break is already taken.
-                let lines = if ctx.st == St::Bol { *blank } else { *blank + 1 };
-                let nl = Rc::new(R::Nl(ctx.indent));
-                let mut r = nl.clone();
+                let lines = if ctx.st == LineState::Bol { *blank } else { *blank + 1 };
+                let nl = Rc::new(Print::Nl(ctx.indent));
+                let mut print = nl.clone();
                 for _ in 1..lines {
-                    r = Rc::new(R::Cat(r, nl.clone()));
+                    print = Rc::new(Print::Cat(print, nl.clone()));
                 }
-                vec![Lay { bad: 0, pen: 2 * lines as i32 + extra, lines, col: ctx.indent, st: St::Bol, r }]
+                vec![Layout { overflow: 0, cost: 2 * lines as i32 + extra, lines, col: ctx.indent, st: LineState::Bol, print }]
             }
             Node::Concat(children) => {
-                let mut cur = vec![Lay {
-                    bad: 0,
-                    pen: 0,
+                let mut cur = vec![Layout {
+                    overflow: 0,
+                    cost: 0,
                     lines: 0,
                     col: ctx.col,
                     st: ctx.st,
-                    r: Rc::new(R::Nil),
+                    print: Rc::new(Print::Nil),
                 }];
                 for &c in children {
                     let mut next = Vec::new();
                     for l in &cur {
                         let f = self.eval(c, Ctx { col: l.col, st: l.st, ..ctx });
                         for m in f.iter() {
-                            next.push(Lay {
-                                bad: l.bad + m.bad,
-                                pen: l.pen + m.pen,
+                            next.push(Layout {
+                                overflow: l.overflow + m.overflow,
+                                cost: l.cost + m.cost,
                                 lines: l.lines + m.lines,
                                 col: m.col,
                                 st: m.st,
-                                r: match (&*l.r, &*m.r) {
-                                    (R::Nil, _) => m.r.clone(),
-                                    (_, R::Nil) => l.r.clone(),
-                                    _ => Rc::new(R::Cat(l.r.clone(), m.r.clone())),
+                                print: match (&*l.print, &*m.print) {
+                                    (Print::Nil, _) => m.print.clone(),
+                                    (_, Print::Nil) => l.print.clone(),
+                                    _ => Rc::new(Print::Cat(l.print.clone(), m.print.clone())),
                                 },
                             });
                         }
@@ -462,7 +466,7 @@ impl<'a> Resolver<'a> {
             }
             Node::Alt(a, b) => {
                 let (a, b) = (*a, *b);
-                let mut v: Vec<Lay> = self.eval(a, ctx).to_vec();
+                let mut v: Vec<Layout> = self.eval(a, ctx).to_vec();
                 v.extend(self.eval(b, ctx).iter().cloned());
                 prune(v)
             }
@@ -474,7 +478,7 @@ impl<'a> Resolver<'a> {
                 let d = *d;
                 // After a line comment, the next text starts a new line at
                 // the current indent, so that is where it aligns.
-                let indent = if ctx.st == St::Due { ctx.indent } else { ctx.col };
+                let indent = if ctx.st == LineState::Due { ctx.indent } else { ctx.col };
                 self.eval(d, Ctx { indent, ..ctx }).to_vec()
             }
             Node::Flat(d) => {
@@ -483,14 +487,14 @@ impl<'a> Resolver<'a> {
             }
             Node::Cost(c, d) => {
                 let (c, d) = (*c, *d);
-                self.eval(d, ctx).iter().map(|l| Lay { pen: l.pen + c, ..l.clone() }).collect()
+                self.eval(d, ctx).iter().map(|l| Layout { cost: l.cost + c, ..l.clone() }).collect()
             }
             Node::KeepTogether(c, d) => {
                 let (c, d) = (*c, *d);
                 let v = self
                     .eval(d, ctx)
                     .iter()
-                    .map(|l| Lay { pen: l.pen + if l.lines > 0 { c } else { 0 }, ..l.clone() })
+                    .map(|l| Layout { cost: l.cost + if l.lines > 0 { c } else { 0 }, ..l.clone() })
                     .collect();
                 prune(v)
             }
@@ -500,18 +504,18 @@ impl<'a> Resolver<'a> {
             }
             Node::Separate(d) => {
                 let mut own = Resolver::new(self.doc, self.width);
-                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.bad, l.pen, l.col)).cloned();
+                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.overflow, l.cost, l.col)).cloned();
                 // Render the layout now, so that the module holds text
                 // rather than the layout tree of every entry. At the start
                 // of a line, the indent of the first text is still to be
                 // written, and that indent is the current column.
                 best.into_iter()
                     .map(|l| {
-                        let pending = if ctx.st == St::Bol { Some(ctx.col) } else { None };
-                        let mut out = Out { doc: self.doc, s: String::new(), pending, space_before_next: false };
-                        out.render(&l.r);
+                        let pending = if ctx.st == LineState::Bol { Some(ctx.col) } else { None };
+                        let mut out = Renderer { doc: self.doc, s: String::new(), pending, space_before_next: false };
+                        out.render(&l.print);
                         let rendered = Rendered { text: out.s, pending: out.pending, space_before_next: out.space_before_next };
-                        Lay { r: Rc::new(R::Rendered(rendered)), ..l }
+                        Layout { print: Rc::new(Print::Rendered(rendered)), ..l }
                     })
                     .collect()
             }
@@ -524,7 +528,8 @@ impl<'a> Resolver<'a> {
     }
 }
 
-struct Out<'a> {
+/// Writes the `Print` tree of a chosen layout to text.
+struct Renderer<'a> {
     doc: &'a Doc,
     s: String,
     pending: Option<u32>,
@@ -532,7 +537,7 @@ struct Out<'a> {
     space_before_next: bool,
 }
 
-impl Out<'_> {
+impl Renderer<'_> {
     fn write_text(&mut self, t: &str) {
         if t.is_empty() {
             return;
@@ -546,18 +551,18 @@ impl Out<'_> {
         self.s.push_str(t);
     }
 
-    fn render(&mut self, r: &Rc<R>) {
+    fn render(&mut self, r: &Rc<Print>) {
         let mut stack = vec![r.clone()];
         while let Some(r) = stack.pop() {
             match &*r {
-                R::Nil => {}
-                R::Text(id) => {
+                Print::Nil => {}
+                Print::Text(id) => {
                     if let Node::Text(t) = &self.doc.nodes[*id as usize] {
                         let t = t.to_string();
                         self.write_text(&t);
                     }
                 }
-                R::Raw(id, start) => {
+                Print::Raw(id, start) => {
                     if let Node::Raw(lines) = &self.doc.nodes[*id as usize] {
                         for (i, (rel, t)) in lines.iter().enumerate() {
                             if i > 0 {
@@ -570,7 +575,7 @@ impl Out<'_> {
                         }
                     }
                 }
-                R::Verbatim(id) => {
+                Print::Verbatim(id) => {
                     if let Node::Verbatim(lines) = &self.doc.nodes[*id as usize] {
                         for (i, t) in lines.iter().enumerate() {
                             if i == 0 {
@@ -583,14 +588,14 @@ impl Out<'_> {
                         }
                     }
                 }
-                R::Nl(i) => {
+                Print::Nl(i) => {
                     trim_trailing(&mut self.s);
                     self.s.push('\n');
                     self.pending = Some(*i);
                     self.space_before_next = false;
                 }
-                R::SpaceBeforeNext => self.space_before_next = true,
-                R::Rendered(r) => {
+                Print::SpaceBeforeNext => self.space_before_next = true,
+                Print::Rendered(r) => {
                     // The text starts with the indent this renderer would
                     // have written; see `Node::Separate`.
                     if !r.text.is_empty() {
@@ -599,12 +604,12 @@ impl Out<'_> {
                     self.pending = r.pending;
                     self.space_before_next = r.space_before_next;
                 }
-                R::Indent(i) => {
+                Print::Indent(i) => {
                     if self.pending.is_some() {
                         self.pending = Some(*i);
                     }
                 }
-                R::Cat(a, b) => {
+                Print::Cat(a, b) => {
                     stack.push(b.clone());
                     stack.push(a.clone());
                 }
@@ -622,17 +627,17 @@ fn trim_trailing(s: &mut String) {
 /// renders the result. Choosing per item is exact because each item starts
 /// at the beginning of a line.
 pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
-    let mut out = Out { doc, s: String::new(), pending: Some(0), space_before_next: false };
+    let mut out = Renderer { doc, s: String::new(), pending: Some(0), space_before_next: false };
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let mut res = Resolver::new(doc, width);
-        let ctx = Ctx { col: 0, indent: 0, flat: false, st: St::Bol, ignore: false };
+        let ctx = Ctx { col: 0, indent: 0, flat: false, st: LineState::Bol, ignore: false };
         let f = res.eval(item, ctx);
         let best = f
             .iter()
-            .min_by_key(|l| (l.bad, l.pen, l.col))
+            .min_by_key(|l| (l.overflow, l.cost, l.col))
             .expect("a top-level item always has a layout");
-        out.render(&best.r);
+        out.render(&best.print);
         // Every item ends its line.
         trim_trailing(&mut out.s);
         if !out.s.is_empty() && !out.s.ends_with('\n') {
