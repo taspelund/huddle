@@ -654,18 +654,63 @@ impl<'a> P<'a> {
         let skip = self.skip;
         let warnings = self.warnings.len();
         let furthest = std::mem::replace(&mut self.furthest, start);
-        let out = match parse(self) {
-            Ok(o) if self.pos > start => o,
+        let reason = match parse(self) {
+            Ok(o) if self.pos > start && self.groups_complete(start, self.pos) => {
+                self.furthest = self.furthest.max(furthest);
+                return o;
+            }
+            // The construct parsed, but holds only part of an `ifdef group,
+            // so its layout would show the branches as if they ran one
+            // after another.
+            Ok(_) if self.pos > start => "an `ifdef group splits it".to_string(),
             _ => {
-                let stop = self.furthest;
-                self.pos = start;
-                self.skip = skip;
-                self.warnings.truncate(warnings);
-                Out::Doc(self.fallback(stop))
+                let near = &self.t[(self.furthest + 1).min(self.t.len() - 1)];
+                if near.kind == Kind::Eof {
+                    "unsupported syntax, stopped at the end of the file".to_string()
+                } else {
+                    format!("unsupported syntax, stopped at `{}` on line {}", near.text.trim(), self.line_of(near.start))
+                }
             }
         };
+        self.pos = start;
+        self.skip = skip;
+        self.warnings.truncate(warnings);
+        self.warnings.push(format!("line {}: kept as written ({reason})", self.line_of(self.t[start].start)));
         self.furthest = self.furthest.max(furthest);
-        out
+        Out::Doc(self.fallback())
+    }
+
+    /// Whether the `ifdef groups opened in front of tokens `start + 1 ..
+    /// end` are all closed there too, with no branch or end there that
+    /// belongs to a group opened before `start`.
+    fn groups_complete(&self, start: usize, end: usize) -> bool {
+        let mut open = 0u32;
+        for c in self.t[start + 1..end].iter().flat_map(|t| &t.leading) {
+            match directive(c) {
+                Some(Directive::Open) => open += 1,
+                Some(Directive::Branch) if open == 0 => return false,
+                Some(Directive::Close) if open == 0 => return false,
+                Some(Directive::Close) => open -= 1,
+                Some(Directive::Branch) | None => {}
+            }
+        }
+        open == 0
+    }
+
+    /// Whether the directives in front of token `i` end an `ifdef group:
+    /// they close the last of the `open` groups, or, with none open, they
+    /// start another branch of the enclosing group or close it.
+    fn group_ends_before(&self, i: usize, mut open: u32) -> bool {
+        for c in &self.t[i].leading {
+            match directive(c) {
+                Some(Directive::Branch | Directive::Close) if open == 0 => return true,
+                Some(Directive::Open) => open += 1,
+                Some(Directive::Close) if open == 1 => return true,
+                Some(Directive::Close) => open -= 1,
+                Some(Directive::Branch) | None => {}
+            }
+        }
+        false
     }
 
     /// Consumes an operator token.
@@ -687,14 +732,26 @@ impl<'a> P<'a> {
         self.src[..offset].matches('\n').count() + 1
     }
 
-    /// Copies an unsupported construct as written, adjusting only its
-    /// indentation, up to the end of the statement or block.
-    pub(crate) fn fallback(&mut self, stop: usize) -> DocId {
+    /// Copies a construct as written, adjusting only its indentation, up to
+    /// the end of the statement or block, and on until the `ifdef groups
+    /// opened inside it are closed.
+    pub(crate) fn fallback(&mut self) -> DocId {
         let start = self.pos;
         let mut depth = 0i32;
         let mut blocks = 0i32;
+        // `ifdef groups opened after the first token and not yet closed.
+        let mut groups = 0u32;
         let opened = self.opens_block(start);
         loop {
+            if self.pos > start {
+                for c in &self.t[self.pos].leading {
+                    match directive(c) {
+                        Some(Directive::Open) => groups += 1,
+                        Some(Directive::Close) => groups = groups.saturating_sub(1),
+                        Some(Directive::Branch) | None => {}
+                    }
+                }
+            }
             let t = self.cur();
             if t.kind == Kind::Eof {
                 break;
@@ -708,7 +765,7 @@ impl<'a> P<'a> {
                 }
                 blocks -= 1;
                 self.pos += 1;
-                if blocks == 0 && opened && depth == 0 {
+                if blocks == 0 && opened && depth == 0 && (groups == 0 || self.group_ends_before(self.pos, groups)) {
                     self.after_block_end();
                     break;
                 }
@@ -723,26 +780,22 @@ impl<'a> P<'a> {
                 _ => {}
             }
             self.pos += 1;
-            if t.is(";") && depth <= 0 && blocks == 0 {
+            // The construct ends at the end of its statement, unless it
+            // opened `ifdef groups, which it must then close. It never
+            // runs on into another branch of the group around it.
+            if depth <= 0 && blocks == 0 && self.group_ends_before(self.pos, groups) {
                 break;
             }
-            if t.is("}") && depth == 0 && blocks == 0 && self.cur().kind != Kind::Op {
+            if t.is(";") && depth <= 0 && blocks == 0 && groups == 0 {
+                break;
+            }
+            if t.is("}") && depth == 0 && blocks == 0 && self.cur().kind != Kind::Op && groups == 0 {
                 break;
             }
         }
         let end = self.pos.max(start + 1).min(self.t.len() - 1);
         self.pos = end;
         let (first, last) = (&self.t[start], &self.t[end - 1]);
-        let near = &self.t[(stop + 1).min(self.t.len() - 1)];
-        let stopped_at = if near.kind == Kind::Eof {
-            "the end of the file".to_string()
-        } else {
-            format!("`{}` on line {}", near.text.trim(), self.line_of(near.start))
-        };
-        self.warnings.push(format!(
-            "line {}: unsupported syntax, kept as written (stopped at {stopped_at})",
-            self.line_of(first.start),
-        ));
         let lead = if self.skip == Some(start) { self.d.nil() } else { self.lead_doc(start) };
         let text = &self.src[first.start..last.end];
         let base = first.col as i32;
@@ -960,5 +1013,27 @@ impl<'a> P<'a> {
         } else if self.at(":") && self.nth(1).kind == Kind::Ident {
             self.pos += 2;
         }
+    }
+}
+
+/// A conditional-compilation directive, by what it does to the nesting of
+/// `ifdef groups.
+enum Directive {
+    /// `ifdef, `ifndef
+    Open,
+    /// `elsif, `else
+    Branch,
+    /// `endif
+    Close,
+}
+
+fn directive(c: &Comment) -> Option<Directive> {
+    let text = c.lines.first()?.1.trim_start().strip_prefix('`')?;
+    let name = text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').next()?;
+    match name {
+        "ifdef" | "ifndef" => Some(Directive::Open),
+        "elsif" | "else" => Some(Directive::Branch),
+        "endif" => Some(Directive::Close),
+        _ => None,
     }
 }

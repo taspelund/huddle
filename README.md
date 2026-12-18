@@ -85,8 +85,12 @@ Constructs the parser does not support are copied as written with only
 their indentation changed, and reported:
 
 ```
-warning: rtl/top.sv: line 120: unsupported syntax, kept as written (stopped at `property` on line 121)
+warning: rtl/top.sv: line 120: kept as written (unsupported syntax, stopped at `property` on line 121)
 ```
+
+So are constructs that hold only part of an `` `ifdef `` group, such as an
+`if` whose body is one statement in each branch. Formatting them as one
+stream would show the branches as if they ran one after another.
 
 `--strict` turns these warnings into errors.
 
@@ -100,8 +104,8 @@ file changes its tokens, and formatting the output again changes nothing.
 Known limitations:
 
 - Preprocessor directives are trivia. Code in every `` `ifdef `` branch is
-  parsed as if it were one stream, which fails (and falls back) when the
-  branches only make sense apart.
+  parsed as if it were one stream, and a construct that only makes sense
+  per branch is kept as written, up to its `` `endif ``.
 - Macros used in place of syntax, such as `` `uvm_info(...) `` without a
   semicolon, are supported only where they look like calls or expressions.
 - SystemVerilog assertions, covergroups, constraints, clocking blocks and

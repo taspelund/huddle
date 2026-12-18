@@ -201,6 +201,6 @@ mod tests {
         // warnings must not be reported.
         let src = "module m;\n`ifdef A\n  always_ff @(posedge a) begin\n`else\n  always_ff @(posedge b) begin\n`endif\n    x <= y;\n  end\nendmodule\n";
         let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
-        assert_eq!(out.warnings, ["line 1: unsupported syntax, kept as written (stopped at the end of the file)"]);
+        assert_eq!(out.warnings, ["line 1: kept as written (unsupported syntax, stopped at the end of the file)"]);
     }
 }
