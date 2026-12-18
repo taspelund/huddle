@@ -460,6 +460,9 @@ impl<'a> Builder<'a> {
         let open = self.expect("(")?;
         let e = self.expr()?;
         let e = self.edoc(e);
+        // An operator chain inside hangs from the indent here, so it
+        // indents past the chain the parentheses are in.
+        let e = self.d.nest(0, e);
         let close = self.expect(")")?;
         Ok(self.d.cat(vec![open, e, close]))
     }

@@ -54,9 +54,12 @@ pub enum Node {
     /// Indents the lines that start inside it to the column where it
     /// starts.
     Align(DocId),
-    /// Indents the lines that start inside it relative to the line it
-    /// starts on, so that nested hangs indent only once per line taken.
+    /// Sets the indent of `Hung` docs inside it: this much past the line
+    /// it starts on, or past the enclosing `Nest` or `Align` if that is
+    /// deeper. Nested hangs so indent only once per line taken.
     Hang(u32, DocId),
+    /// Indents the lines that start inside it to the enclosing `Hang`.
+    Hung(DocId),
     /// No optional line breaks inside.
     Flat(DocId),
     /// Adds a cost (in half lines) to every layout.
@@ -142,6 +145,9 @@ impl Doc {
     pub fn hang(&mut self, n: u32, d: DocId) -> DocId {
         self.push(Node::Hang(n, d))
     }
+    pub fn hung(&mut self, d: DocId) -> DocId {
+        self.push(Node::Hung(d))
+    }
     pub fn align(&mut self, d: DocId) -> DocId {
         self.push(Node::Align(d))
     }
@@ -185,6 +191,7 @@ impl Doc {
             }
             Node::Nest(_, d)
             | Node::Hang(_, d)
+            | Node::Hung(d)
             | Node::Align(d)
             | Node::Flat(d)
             | Node::Cost(_, d)
@@ -216,6 +223,10 @@ struct Ctx {
     /// The indent of the current line, or the column of the innermost
     /// `Align` that starts on it. `Hang` indents relative to it.
     line: u32,
+    /// The indent set by the innermost `Nest` or `Align`, ignoring `Hung`.
+    base: u32,
+    /// The indent set by the innermost `Hang`.
+    hang: u32,
     flat: bool,
     st: LineState,
     ignore: bool,
@@ -492,19 +503,23 @@ impl<'a> Resolver<'a> {
             }
             Node::Nest(n, d) => {
                 let d = *d;
-                self.eval(d, Ctx { indent: ctx.indent + n, ..ctx }).to_vec()
+                self.eval(d, Ctx { indent: ctx.indent + n, base: ctx.indent + n, ..ctx }).to_vec()
             }
             Node::Align(d) => {
                 let d = *d;
                 // After a line comment, the next text starts a new line at
                 // the current indent, so that is where it aligns.
                 let indent = if ctx.st == LineState::Due { ctx.indent } else { ctx.col };
-                self.eval(d, Ctx { indent, line: indent, ..ctx }).to_vec()
+                self.eval(d, Ctx { indent, line: indent, base: indent, ..ctx }).to_vec()
             }
             Node::Hang(n, d) => {
                 let d = *d;
                 let line = if ctx.st == LineState::Due { ctx.indent } else { ctx.line };
-                self.eval(d, Ctx { indent: ctx.indent.max(line + n), ..ctx }).to_vec()
+                self.eval(d, Ctx { hang: ctx.base.max(line) + n, ..ctx }).to_vec()
+            }
+            Node::Hung(d) => {
+                let d = *d;
+                self.eval(d, Ctx { indent: ctx.hang, ..ctx }).to_vec()
             }
             Node::Flat(d) => {
                 let d = *d;
@@ -656,7 +671,7 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let mut res = Resolver::new(doc, width);
-        let ctx = Ctx { col: 0, indent: 0, line: 0, flat: false, st: LineState::Bol, ignore: false };
+        let ctx = Ctx { col: 0, indent: 0, line: 0, base: 0, hang: 0, flat: false, st: LineState::Bol, ignore: false };
         let f = res.eval(item, ctx);
         let best = f
             .iter()

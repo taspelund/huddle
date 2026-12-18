@@ -1404,6 +1404,8 @@ impl<'a> Builder<'a> {
             let (inner, close) = self.expect_close(")", CloserPlace::SameLine)?;
             let lead = self.lead_doc(items[0].first);
             let e = items[0].cells[0].unwrap();
+            // See `paren_expr` in the SystemVerilog builder.
+            let e = self.d.nest(0, e);
             return Ok(self.d.cat(vec![open, lead, e, inner, close]));
         }
         self.list(open, items, ")", ListStyle::Auto, true)

@@ -996,8 +996,12 @@ impl<'a> Builder<'a> {
                     rest.push(self.d.keep_together(KEEP_TOGETHER, d));
                 }
                 let rest = self.d.cat(rest);
-                let rest = self.d.nest(self.cont, rest);
+                // Relative to the line the chain starts on, so that a
+                // chain inside another indents once more only if the outer
+                // one broke.
+                let rest = self.d.hung(rest);
                 let spaced = self.d.cat(vec![first, rest]);
+                let spaced = self.d.hang(self.cont, spaced);
                 if self.in_index > 0 && prec >= crate::sv::ADDITIVE_PREC {
                     // In an index, on one line without spaces, or spaced
                     // and wrapped when nothing else makes it fit.
