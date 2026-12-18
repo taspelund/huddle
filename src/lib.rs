@@ -96,6 +96,18 @@ pub fn format(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
 }
 
 fn format_here(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
+    // The output uses the line ending of the input's first line. The
+    // input is formatted with LF line endings throughout, so that a file
+    // with mixed endings comes out consistent.
+    if src.split('\n').next().is_some_and(|line| line.ends_with('\r') && src.contains('\n')) {
+        let lf = src.replace("\r\n", "\n");
+        let out = format_lf(&lf, lang, cfg)?;
+        return Ok(Formatted { text: out.text.replace('\n', "\r\n"), warnings: out.warnings });
+    }
+    format_lf(src, lang, cfg)
+}
+
+fn format_lf(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
     let tokens = lex(src, lang, cfg).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
     let built = build::build(src, &tokens, cfg, lang);
     let text = finish(&built.doc, &built.items, cfg);
@@ -156,6 +168,17 @@ mod tests {
         let src = format!("module m; assign x = {}a{}; endmodule\n", "(".repeat(depth), " + b)".repeat(depth));
         let out = format(&src, Lang::SystemVerilog, &Config::default()).unwrap();
         assert!(out.text.starts_with("module m;\n"));
+    }
+
+    #[test]
+    fn crlf_input_gives_crlf_output() {
+        // The second line ends in LF only; the first line decides.
+        let crlf = "module m;\r\n  assign a=b;  // c\n  initial $display(\"x \\\r\n y\");\r\nendmodule\r\n";
+        let lf = crlf.replace("\r\n", "\n");
+        let cfg = Config::default();
+        let out = format(crlf, Lang::SystemVerilog, &cfg).unwrap().text;
+        let out_lf = format(&lf, Lang::SystemVerilog, &cfg).unwrap().text;
+        assert_eq!(out, out_lf.replace('\n', "\r\n"));
     }
 
     #[test]
