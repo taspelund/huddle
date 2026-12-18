@@ -778,6 +778,16 @@ impl<'a> Builder<'a> {
     fn dims(&mut self) -> Parsed<Option<DocId>> {
         let mut v = Vec::new();
         while self.at("[") {
+            // An associative array indexed by any value, `[*]`, or by a
+            // type, as in `[string]`.
+            let index = self.nth(1);
+            if index.is("*") || (index.kind == Kind::Keyword && TYPE_KEYWORDS.contains(&index.text.as_str())) {
+                let open = self.bump();
+                let inner = if self.at("*") { self.bump() } else { self.expr_or_type()? };
+                let close = self.expect("]")?;
+                v.push(self.d.cat(vec![open, inner, close]));
+                continue;
+            }
             v.push(self.select()?);
         }
         Ok(if v.is_empty() { None } else { Some(self.d.cat(v)) })
@@ -1061,7 +1071,16 @@ impl<'a> Builder<'a> {
     /// An ANSI port or a subroutine argument: direction, type, dims, name.
     fn port_item(&mut self, end: &str) -> Parsed<ListItem> {
         let first = self.begin_item();
-        let dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
+        let dir = if self.at("const") && self.nth(1).is("ref") {
+            let c = self.bump();
+            let s = self.sp();
+            let r = self.bump();
+            Some(self.d.cat(vec![c, s, r]))
+        } else if self.at_any(DIRECTIONS) {
+            Some(self.bump())
+        } else {
+            None
+        };
         let ty = self.type_cell()?;
         let (name, value) = self.declarator()?;
         let mut cells = vec![dir, ty];
