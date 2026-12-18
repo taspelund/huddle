@@ -101,6 +101,7 @@ impl<'a> Builder<'a> {
             "type" | "subtype" => self.type_decl(),
             "alias" | "attribute" => self.loose_stmt().map(Item::Doc),
             "function" | "procedure" | "pure" | "impure" => self.subprogram().map(Item::Doc),
+            "postponed" if !self.nth(1).is("process") => self.postponed_stmt(None).map(Item::Doc),
             "process" | "postponed" => self.process_v(None).map(Item::Doc),
             "if" if scope == Scope::Stmt => self.if_v(None).map(Item::Doc),
             "case" if scope == Scope::Stmt => self.case_v(None).map(Item::Doc),
@@ -121,6 +122,7 @@ impl<'a> Builder<'a> {
         let label = self.d.cat(vec![name, s1, colon, s2]);
         let w = lower(self.cur());
         let doc = match w.as_str() {
+            "postponed" if !self.nth(1).is("process") => self.postponed_stmt(Some(label))?,
             "process" | "postponed" => self.process_v(Some(label))?,
             "for" if scope == Scope::Module => self.for_generate(label)?,
             "if" if scope == Scope::Module => self.if_generate(label)?,
@@ -596,6 +598,24 @@ impl<'a> Builder<'a> {
     }
 
     // --- Concurrent statements ----------------------------------------------
+
+    /// `postponed` before a concurrent assertion, signal assignment or
+    /// procedure call. (`postponed process` is in `process_v`.)
+    fn postponed_stmt(&mut self, label: Option<DocId>) -> Parsed<DocId> {
+        let mut v: Vec<DocId> = label.into_iter().collect();
+        v.push(self.bump());
+        v.push(self.sp());
+        if self.at("assert") {
+            v.push(self.assert_v()?);
+        } else {
+            let d = match self.assign_or_call()? {
+                Item::Doc(d) => d,
+                Item::Row(_, cells) => self.join_row(&cells),
+            };
+            v.push(d);
+        }
+        Ok(self.d.cat(v))
+    }
 
     fn process_v(&mut self, label: Option<DocId>) -> Parsed<DocId> {
         let mut v: Vec<DocId> = label.into_iter().collect();
