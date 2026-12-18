@@ -836,8 +836,8 @@ impl<'a> Builder<'a> {
                 if n == 0 {
                     (0, l.into())
                 } else {
-                    let ind = l.chars().take_while(|c| c.is_whitespace()).count() as i32;
                     let t = l.trim_start();
+                    let ind = crate::lexer::columns(&l[..l.len() - t.len()]) as i32;
                     (if t.is_empty() { 0 } else { ind - base }, t.into())
                 }
             })

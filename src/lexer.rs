@@ -151,7 +151,7 @@ fn is_ident(c: u8) -> bool {
 
 impl<'a> Lexer<'a> {
     fn col(&self, at: usize) -> u32 {
-        self.src[self.line_start..at].chars().count() as u32
+        columns(&self.src[self.line_start..at])
     }
 
     /// Blank lines since the last token or comment: one newline ends the
@@ -173,8 +173,8 @@ impl<'a> Lexer<'a> {
             if n == 0 {
                 out.push((0, line.trim_end().to_string()));
             } else {
-                let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count() as i32;
                 let t = line.trim();
+                let indent = columns(&line[..line.len() - line.trim_start().len()]) as i32;
                 out.push((if t.is_empty() { 0 } else { indent - base }, t.to_string()));
             }
         }
@@ -664,6 +664,20 @@ impl<'a> Lexer<'a> {
 
 fn is_bit_string_base(w: &str) -> bool {
     matches!(w.to_ascii_lowercase().as_str(), "b" | "o" | "x" | "d" | "ub" | "uo" | "ux" | "sb" | "so" | "sx")
+}
+
+/// The width of `s` in columns, with tab stops every 8 columns. The
+/// relative indentation of comment lines and of code kept as written is
+/// measured this way. 8 is the width terminals, `git diff` and Emacs
+/// verilog-mode (which mixes tabs and spaces) assume, so a line keeps the
+/// place its author most likely saw it at.
+pub fn columns(s: &str) -> u32 {
+    const TAB_WIDTH: u32 = 8;
+    let mut col = 0;
+    for c in s.chars() {
+        col = if c == '\t' { (col / TAB_WIDTH + 1) * TAB_WIDTH } else { col + 1 };
+    }
+    col
 }
 
 pub fn lex_vhdl(src: &str) -> Result<Vec<Token>, LexError> {
