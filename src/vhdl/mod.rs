@@ -100,7 +100,13 @@ impl<'a> Builder<'a> {
                 let semi = self.expect(";")?;
                 Ok(Item::Doc(self.d.cat(vec![list, semi])))
             }
-            "architecture" => self.architecture().map(Item::Doc),
+            "architecture" | "configuration" => self.architecture().map(Item::Doc),
+            // An unlabeled `for` is a block or component configuration; a
+            // for-generate has a label.
+            "for" if scope == Scope::Module => self.config_for().map(Item::Doc),
+            "use" if matches!(lower(self.nth(1)).as_str(), "entity" | "configuration" | "open") => {
+                self.binding().map(Item::Doc)
+            }
             "package" => self.package_v().map(Item::Doc),
             "component" => self.component().map(Item::Doc),
             "signal" | "constant" | "variable" | "shared" | "file" => self.object_decl(),
@@ -326,7 +332,8 @@ impl<'a> Builder<'a> {
     }
 
     fn architecture(&mut self) -> Parsed<DocId> {
-        // `architecture name of entity is`
+        // `architecture name of entity is`, or `configuration name of
+        // entity is`, whose items are all declarations.
         let kw = self.bump();
         let (s1, s2, s3, s4) = (self.sp(), self.sp(), self.sp(), self.sp());
         let name = self.ident()?;
@@ -785,21 +792,108 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(vec![head, nested, b, end]))
     }
 
-    /// `u : entity work.foo(rtl) generic map (...) port map (...);`
-    fn instance_v(&mut self, label: DocId) -> Parsed<DocId> {
-        let mut head = vec![label];
-        let keyword = self.at("entity") || self.at("component") || self.at("configuration");
-        if keyword {
-            head.push(self.bump());
-            head.push(self.sp());
+    /// `for rtl`, `for g(1)` or `for u1, u2 : comp`, with what it
+    /// configures, up to `end for;`. A component configuration in an
+    /// architecture, `for all : comp use entity work.e;`, has no
+    /// `end for`.
+    fn config_for(&mut self) -> Parsed<DocId> {
+        let component = self.component_spec_at(self.pos);
+        let mut v = vec![self.bump(), self.sp()];
+        if self.at("all") || self.at("others") {
+            v.push(self.bump());
+        } else if component {
+            v.push(self.names()?);
+        } else {
+            v.push(self.name()?);
         }
-        head.push(self.selected_name()?);
+        if component {
+            v.push(self.sp());
+            v.push(self.expect(":")?);
+            v.push(self.sp());
+            v.push(self.selected_name()?);
+        }
+        let head = self.d.cat(v);
+        if component && self.at("use") && !self.binding_then_more() {
+            let start = self.pos;
+            let binding = self.binding()?;
+            let binding = self.wrap(start, binding);
+            return Ok(self.d.cat(vec![head, binding]));
+        }
+        self.region(head, Scope::Module, &["end"], false)
+    }
+
+    /// Whether more of a component configuration follows the binding at
+    /// `use`: its `end for`, or the block configuration of what it binds.
+    /// Another component's `for` follows a configuration specification.
+    fn binding_then_more(&self) -> bool {
+        let mut depth = 0;
+        let mut i = self.pos;
+        while self.t[i].kind != Kind::Eof {
+            match self.t[i].text.as_str() {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                ";" if depth == 0 => {
+                    let next = &self.t[i + 1];
+                    return next.is("end") || next.is("for") && !self.component_spec_at(i + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether the `for` at token `i` names component instances, `for
+    /// all : comp` or `for u1, u2 : comp`, rather than a block.
+    fn component_spec_at(&self, i: usize) -> bool {
+        let after_first = self.t.get(i + 2).is_some_and(|t| t.is(":") || t.is(","));
+        self.t[i + 1].is("all") || self.t[i + 1].is("others") || after_first
+    }
+
+    /// `use entity work.e(rtl) generic map (...);`, `use configuration
+    /// work.cfg;` or `use open;`.
+    fn binding(&mut self) -> Parsed<DocId> {
+        let kw = self.bump();
+        let s = self.sp();
+        if self.at("open") {
+            let open = self.bump();
+            let semi = self.expect(";")?;
+            return Ok(self.d.cat(vec![kw, s, open, semi]));
+        }
+        let mut v = vec![kw, s, self.entity_aspect()?];
+        for map in ["generic", "port"] {
+            if self.at(map) {
+                let start = self.pos;
+                let list = self.map_aspect(ListStyle::Auto)?;
+                v.push(self.wrap(start, list));
+            }
+        }
+        v.push(self.expect(";")?);
+        Ok(self.d.cat(v))
+    }
+
+    /// `entity work.foo(rtl)`, `configuration work.cfg`, or a component
+    /// name.
+    fn entity_aspect(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        if self.at("entity") || self.at("component") || self.at("configuration") {
+            v.push(self.bump());
+            v.push(self.sp());
+        }
+        v.push(self.selected_name()?);
         if self.at("(") {
             // Architecture name.
-            head.push(self.bump());
-            head.push(self.ident()?);
-            head.push(self.expect(")")?);
+            v.push(self.bump());
+            v.push(self.ident()?);
+            v.push(self.expect(")")?);
         }
+        Ok(self.d.cat(v))
+    }
+
+    /// `u : entity work.foo(rtl) generic map (...) port map (...);`
+    fn instance_v(&mut self, label: DocId) -> Parsed<DocId> {
+        let keyword = self.at("entity") || self.at("component") || self.at("configuration");
+        let mut head = vec![label, self.entity_aspect()?];
         let mut maps = Vec::new();
         for kw in ["generic", "port"] {
             if self.at(kw) {
