@@ -94,6 +94,12 @@ impl<'a> Builder<'a> {
             "library" | "use" | "context" if self.nth(1).kind == Kind::Ident => self.clause().map(Item::Doc),
             "entity" => self.entity().map(Item::Doc),
             "generic" | "port" if self.nth(1).is("(") => self.interface_clause().map(Item::Doc),
+            // In a block header.
+            "generic" | "port" if self.nth(1).is("map") => {
+                let list = self.map_aspect()?;
+                let semi = self.expect(";")?;
+                Ok(Item::Doc(self.d.cat(vec![list, semi])))
+            }
             "architecture" => self.architecture().map(Item::Doc),
             "package" => self.package_v().map(Item::Doc),
             "component" => self.component().map(Item::Doc),
@@ -124,6 +130,7 @@ impl<'a> Builder<'a> {
         let doc = match w.as_str() {
             "postponed" if !self.nth(1).is("process") => self.postponed_stmt(Some(label))?,
             "process" | "postponed" => self.process_v(Some(label))?,
+            "block" => self.block_v(label)?,
             "for" if scope == Scope::Module => self.for_generate(label)?,
             "if" if scope == Scope::Module => self.if_generate(label)?,
             "if" => self.if_v(Some(label))?,
@@ -599,6 +606,23 @@ impl<'a> Builder<'a> {
 
     // --- Concurrent statements ----------------------------------------------
 
+    /// `label : block [(guard)] [is] declarations begin statements end
+    /// block [label];`. A block's own generic and port clauses and maps
+    /// are among its declarations.
+    fn block_v(&mut self, label: DocId) -> Parsed<DocId> {
+        let mut v = vec![label, self.bump()];
+        if self.at("(") {
+            v.push(self.sp());
+            v.push(self.aggregate()?);
+        }
+        if self.at("is") {
+            v.push(self.sp());
+            v.push(self.bump());
+        }
+        let head = self.d.cat(v);
+        self.decls_then_stmts(head, Scope::Module, Scope::Module, false)
+    }
+
     /// `postponed` before a concurrent assertion, signal assignment or
     /// procedure call. (`postponed process` is in `process_v`.)
     fn postponed_stmt(&mut self, label: Option<DocId>) -> Parsed<DocId> {
@@ -838,7 +862,7 @@ impl<'a> Builder<'a> {
     fn conditional(&mut self, op: DocId) -> Parsed<DocId> {
         let start = self.pos;
         let mut mech = Vec::new();
-        while self.at("transport") || self.at("inertial") || self.at("reject") || self.at("force") || self.at("release") {
+        while self.at_any(&["guarded", "transport", "inertial", "reject", "force", "release"]) {
             mech.push(self.bump());
             mech.push(self.sp());
             if self.t[self.pos - 1].is("reject") {
