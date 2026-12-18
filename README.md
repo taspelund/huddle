@@ -39,7 +39,7 @@ v_files = "verilog-2005"         # keywords for .v/.vh: "verilog-2005" or "syste
 exclude = ["vendor/**"]          # globs relative to this file, skipped by directory walks
 
 [vhdl]
-keyword_case = "lower"           # "lower", "upper" or "preserve"
+keyword_case = "preserve"        # "preserve", "lower" or "upper"
 ```
 
 ### Helix

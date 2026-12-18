@@ -70,7 +70,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VhdlConfig {
-    /// Case of VHDL reserved words.
+    /// Case of VHDL reserved words. The default keeps them as written, so
+    /// that the first run on a codebase does not rewrite every keyword.
     pub keyword_case: KeywordCase,
 }
 
@@ -95,7 +96,7 @@ impl Default for Config {
 
 impl Default for VhdlConfig {
     fn default() -> Self {
-        VhdlConfig { keyword_case: KeywordCase::Lower }
+        VhdlConfig { keyword_case: KeywordCase::Preserve }
     }
 }
 
