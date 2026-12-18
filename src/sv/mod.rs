@@ -981,9 +981,20 @@ impl<'a> Builder<'a> {
 
     /// Whether a constraint set in braces starts here: `{ a < b; }`, as
     /// opposed to a concatenation, which holds no `;` and no `if` or
-    /// `foreach`.
+    /// `foreach`. A set may also hold only a macro call, as in
+    /// ``{ `CHECK(x) }``; such a group is a set unless an operator follows
+    /// it, as `==` follows the concatenation in `{a, b} == c;`.
     fn at_constraint_set(&self, scope: Scope) -> bool {
-        scope == Scope::Constraint && self.at("{") && self.group_holds(self.pos, &[";", "if", "foreach"])
+        if scope != Scope::Constraint || !self.at("{") {
+            return false;
+        }
+        if self.group_holds(self.pos, &[";", "if", "foreach"]) {
+            return true;
+        }
+        let after = &self.t[self.skip_group(self.pos)];
+        let closer = after.is("}") || after.is(")") || after.is(",");
+        let operator_follows = (after.kind == Kind::Op && !closer) || after.is("inside") || after.is("dist");
+        !operator_follows
     }
 
     /// Whether the group that opens at token `open` holds one of `words`
