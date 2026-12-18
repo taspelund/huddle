@@ -1998,6 +1998,9 @@ impl<'a> Builder<'a> {
             } else if self.at(",") {
                 // An empty positional connection.
                 vec![None]
+            } else if self.at("@") {
+                // The clock of a sampled value function: `$past(a, 1, en, @(posedge clk))`.
+                vec![Some(self.timing()?)]
             } else {
                 vec![Some(self.expr_or_type()?)]
             };
