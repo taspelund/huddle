@@ -182,6 +182,20 @@ impl<'a> Builder<'a> {
                 }
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "constraint" => return self.constraint_decl(Vec::new()).map(Item::Doc),
+                // `bind target [: inst, ...] mod_type inst (...);` instantiates
+                // a module inside another one.
+                "bind" => {
+                    let mut v = vec![self.bump(), self.sp(), self.postfix()?];
+                    if self.at(":") {
+                        v.push(self.sp());
+                        v.push(self.bump());
+                        v.push(self.sp());
+                        self.expr_list(&mut v)?;
+                    }
+                    v.push(self.sp());
+                    v.push(self.instance()?);
+                    return Ok(Item::Doc(self.d.cat(v)));
+                }
                 "return" => {
                     let kw = self.bump();
                     let mut v = vec![kw];
