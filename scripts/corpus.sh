@@ -34,6 +34,7 @@ configs=(
     "two-blank-lines|blank_lines_upper_bound = 2"
     "no-align|align = false
 align_trailing_comments = false"
+    "narrow|max_width = 40"
     "auto-lists|port_list = \"auto\"
 instance_connections = \"auto\"
 max_width = 80"

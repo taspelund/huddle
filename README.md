@@ -99,7 +99,7 @@ stream would show the branches as if they ran one after another.
 ## Status
 
 Experimental. Tested on 817 SystemVerilog/Verilog files (Ibex, picorv32,
-verilog-axi) and 352 VHDL files (neorv32, Open Logic) under six configs: no
+verilog-axi) and 352 VHDL files (neorv32, Open Logic) under seven configs: no
 file changes its tokens, and formatting the output again changes nothing.
 `scripts/corpus.sh` runs this check.
 
@@ -125,3 +125,8 @@ test --test cases` rewrites the expected files.
 `~/.cache/hdlfmt-corpus`), formats them under several configs, and fails if
 any file's code would change or a second pass changes it. It takes about
 half a minute after the first clone.
+
+`scripts/fuzz.py [--seed N]` then adds comments, line breaks, blank lines and
+tabs at random places in each of those files and runs the same check at
+widths 20, 40 and 100. It takes about a minute, and saves the input of each
+failure so it can be reduced to a test case.
