@@ -116,10 +116,39 @@ Known limitations:
 
 ## Tests
 
-`cargo test` runs the golden cases in `tests/cases` (each `NAME.ext` with an
-optional `NAME.toml`, compared with `NAME.expected.ext`, which must also be
-stable) and CLI tests for config discovery and `--check`. `BLESS=1 cargo
-test --test cases` rewrites the expected files.
+`cargo test` runs three suites:
+
+- `tests/cases.rs`: golden cases. Each `NAME.ext`, with an optional
+  `NAME.toml`, must format to `NAME.expected.ext`, and that output must not
+  change when formatted again. Its warnings must match `NAME.ext.warnings`,
+  or there must be none if that file is missing, so a construct that starts
+  falling back fails a test. Cases are named by area: `sv_*`, `v2005_*` and
+  `vhdl_*` for language features, `ws_*` for white space, `width_*` for
+  line breaking, `align_*` for alignment, and `fallback_*` for code kept as
+  written. `BLESS=1 cargo test --test cases` rewrites the expected files.
+- `tests/invariants.rs`: rules that hold for any input, checked on every
+  case under thirteen configs. Only white space changes (VHDL keyword case
+  aside), a second pass changes nothing, no line ends in white space, the
+  file ends in one newline, blank lines stay within the bound, keyword
+  case follows the config, and CRLF input gives the same output with CRLF.
+  The output depends on neither the input's spacing nor an earlier
+  config. Damaged inputs never cause an internal error. Generated modules
+  and architectures, built only from short names and comments, must fit
+  widths 40, 60 and 100; `HDLFMT_SEED=N` tries 200 new seeds starting at
+  N. `cargo test --release --test invariants -- --ignored` checks every
+  property on the corpus below as well, which takes about a minute and a
+  half.
+- `tests/cli.rs`: the command line, from config discovery, `exclude` and
+  `.gitignore` to stdin, `--check`, `--strict`, exit codes, encodings,
+  symlinks and permissions.
+
+`cargo bench` times generated inputs at three sizes each and reports how
+time grows with size (it should be close to linear). If the corpus below is
+cloned, it also times each project and counts files with code kept as
+written and lines whose code runs past the width. `cargo bench --
+--save-baseline NAME` saves the results, and `cargo bench -- --baseline
+NAME --check` fails if anything got more than 25% slower, grows faster
+than linearly, or formats less of the corpus than before.
 
 `scripts/corpus.sh` clones the projects above at fixed commits (once, into
 `~/.cache/hdlfmt-corpus`), formats them under several configs, and fails if
