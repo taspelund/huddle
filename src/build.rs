@@ -830,8 +830,11 @@ impl<'a> Builder<'a> {
             }
             if self.closes_block(self.pos) {
                 if blocks == 0 {
+                    // A closer with no opener here, kept with the rest of
+                    // its line: `end for;`.
                     if self.pos == start {
                         self.pos += 1;
+                        self.after_block_end();
                     }
                     break;
                 }
