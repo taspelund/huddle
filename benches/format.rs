@@ -196,6 +196,19 @@ fn scaling_benchmarks() -> Vec<Scaling> {
             },
         },
         Scaling {
+            // Each condition holds an index the resolver may wrap.
+            name: "scaling/deep_indexed_conditions",
+            lang: sv,
+            cfg: d(),
+            sizes: [25, 100, 400],
+            make: |n| {
+                let opens: String = (0..n)
+                    .map(|i| format!("if (cond_{i} && data[idx_{i}*WIDTH +: WIDTH]) begin\n"))
+                    .collect();
+                format!("module m;\n  always_comb begin\n{opens}x = 1;\n{}  end\nendmodule\n", "end\n".repeat(n))
+            },
+        },
+        Scaling {
             name: "scaling/many_ports",
             lang: sv,
             cfg: d(),
