@@ -306,13 +306,13 @@ impl<'a> Builder<'a> {
             let body = self.body_or_semi(scope)?;
             return Ok(Item::Doc(self.d.cat(vec![c, body])));
         }
-        if t.kind == Kind::Ident {
-            if scope == Scope::Module && self.looks_like_instance() {
-                return self.instance().map(Item::Doc);
-            }
-            if self.looks_like_decl() {
-                return self.decl();
-            }
+        // A macro may name the module of an instance, as in
+        // `PICORV32_REGS cpuregs (...);`.
+        if (t.kind == Kind::Ident || t.kind == Kind::Macro) && scope == Scope::Module && self.looks_like_instance() {
+            return self.instance().map(Item::Doc);
+        }
+        if t.kind == Kind::Ident && self.looks_like_decl() {
+            return self.decl();
         }
         if scope == Scope::Stmt || t.kind == Kind::Macro || t.kind == Kind::SysIdent {
             return self.expr_stmt();
