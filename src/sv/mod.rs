@@ -1910,11 +1910,14 @@ impl<'a> Builder<'a> {
 
     fn postfix(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.primary()?];
-        let mut randomize = self.t[self.pos - 1].text == "randomize";
+        // The name of the method or function called last, which decides
+        // what may follow `with`.
+        let last = &self.t[self.pos - 1];
+        let mut called = if last.kind == Kind::Ident { last.text.clone() } else { String::new() };
         loop {
             // `randomize() with { ... }`, which may name the variables it
             // constrains: `with (a, b) { ... }`.
-            if randomize && self.at("with") {
+            if called == "randomize" && self.at("with") {
                 v.push(self.sp());
                 v.push(self.bump());
                 v.push(self.sp());
@@ -1926,6 +1929,14 @@ impl<'a> Builder<'a> {
                     return Err(());
                 }
                 v.push(self.block(Scope::Constraint)?);
+                break;
+            }
+            // An array method's `with` clause: `q.sum() with (item.len)`.
+            if !called.is_empty() && self.at("with") && self.nth(1).is("(") {
+                v.push(self.sp());
+                v.push(self.bump());
+                v.push(self.sp());
+                v.push(self.paren_expr()?);
                 break;
             }
             // A repetition: `[*3]`, `[*1:$]`, `[*]`, `[+]`, `[->2]`, `[=1]`.
@@ -1941,7 +1952,7 @@ impl<'a> Builder<'a> {
             } else if self.at(".") && (self.nth(1).kind == Kind::Ident || self.nth(1).is("new")) {
                 v.push(self.bump());
                 v.push(self.bump());
-                randomize = self.t[self.pos - 1].text == "randomize";
+                called = self.t[self.pos - 1].text.clone();
                 continue;
             } else if self.at("(") && (self.t[self.pos - 1].kind == Kind::Ident || self.t[self.pos - 1].is("new")) {
                 v.push(self.call_args()?);
@@ -1951,7 +1962,7 @@ impl<'a> Builder<'a> {
             } else {
                 break;
             }
-            randomize = false;
+            called.clear();
         }
         Ok(self.d.cat(v))
     }
