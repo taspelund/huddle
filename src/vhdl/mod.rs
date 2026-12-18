@@ -564,6 +564,20 @@ impl<'a> Builder<'a> {
     /// `[pure|impure] function f (params) return t [is ... end];` and
     /// procedures.
     fn subprogram(&mut self) -> Parsed<DocId> {
+        let mut v = vec![self.subprogram_spec()?];
+        if self.at(";") {
+            v.push(self.bump());
+            return Ok(self.d.cat(v));
+        }
+        v.push(self.sp());
+        v.push(self.expect("is")?);
+        let head = self.d.cat(v);
+        self.decls_then_stmts(head, Scope::Module, Scope::Stmt, false)
+    }
+
+    /// `[pure|impure] function name [(parameters)] return type`, or
+    /// `procedure name [(parameters)]`.
+    fn subprogram_spec(&mut self) -> Parsed<DocId> {
         let mut v = Vec::new();
         if self.at("pure") || self.at("impure") {
             v.push(self.bump());
@@ -594,14 +608,7 @@ impl<'a> Builder<'a> {
             v.push(self.sp());
             v.push(self.name()?);
         }
-        if self.at(";") {
-            v.push(self.bump());
-            return Ok(self.d.cat(v));
-        }
-        v.push(self.sp());
-        v.push(self.expect("is")?);
-        let head = self.d.cat(v);
-        self.decls_then_stmts(head, Scope::Module, Scope::Stmt, false)
+        Ok(self.d.cat(v))
     }
 
     // --- Concurrent statements ----------------------------------------------
