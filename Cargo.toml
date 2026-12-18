@@ -12,3 +12,7 @@ rayon = "1.12.0"
 rustc-hash = "2.1.5"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+
+[[bench]]
+name = "format"
+harness = false
