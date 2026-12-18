@@ -801,8 +801,8 @@ impl<'a> P<'a> {
     }
 
     /// The right side of `<=` or `:=`: on the line of the operator or the
-    /// next one, with `when ... else` alternatives each able to start a
-    /// line.
+    /// next one. The alternatives of `a when c else b when d else e` are
+    /// either all on one line, or each starts a line.
     fn conditional(&mut self, op: DocId) -> PR<DocId> {
         let start = self.pos;
         let mut mech = Vec::new();
@@ -815,32 +815,68 @@ impl<'a> P<'a> {
                 mech.push(self.sp());
             }
         }
-        let mut parts = vec![self.waveform()?];
+        // `waveform when condition else waveform ...`, where the last
+        // waveform may have a condition without `else`.
+        let mut waves = vec![self.waveform()?];
+        let mut conds = Vec::new();
         while self.at("when") {
-            let mut seg = vec![self.bump(), self.d.text(" ")];
+            let mut cond = vec![self.bump(), self.d.text(" ")];
             let e = self.vexpr()?;
-            seg.push(self.operand(e));
-            if self.at("else") {
-                seg.push(self.sp());
-                seg.push(self.bump());
+            cond.push(self.operand(e));
+            let more = self.at("else");
+            if more {
+                cond.push(self.sp());
+                cond.push(self.bump());
             }
-            let seg = self.d.cat(seg);
-            parts.push(seg);
-            if self.t[self.pos - 1].is("else") {
-                parts.push(self.waveform()?);
+            conds.push(self.d.cat(cond));
+            if !more {
+                break;
             }
+            waves.push(self.waveform()?);
         }
         let mut v = mech;
-        v.push(parts[0]);
-        let mut rest = Vec::new();
-        for p in &parts[1..] {
-            let s = self.sp();
-            let b = self.d.brk();
-            rest.push(self.d.alt(s, b));
-            rest.push(*p);
+        if waves.len() < 3 {
+            // `a`, `a when c`, or `a when c else b`: the parts fill lines.
+            v.push(waves[0]);
+            let mut rest = Vec::new();
+            for (k, cond) in conds.iter().enumerate() {
+                let parts = [Some(*cond), waves.get(k + 1).copied()];
+                for part in parts.into_iter().flatten() {
+                    let s = self.sp();
+                    let b = self.d.brk();
+                    rest.push(self.d.alt(s, b));
+                    rest.push(part);
+                }
+            }
+            let rest = self.d.cat(rest);
+            v.push(self.d.nest(self.cont, rest));
+        } else {
+            // A chain of three or more values: either on one line, or each
+            // `value when condition else` starts a line, aligned with the
+            // first.
+            let mut flat = Vec::new();
+            let mut broken = Vec::new();
+            for (k, wave) in waves.iter().enumerate() {
+                let alternative = match conds.get(k) {
+                    Some(cond) => {
+                        let b = self.space_or_break();
+                        self.d.cat(vec![*wave, b, *cond])
+                    }
+                    None => *wave,
+                };
+                if k > 0 {
+                    flat.push(self.sp());
+                    broken.push(self.d.brk());
+                }
+                flat.push(alternative);
+                broken.push(alternative);
+            }
+            let flat = self.d.cat(flat);
+            let flat = self.d.flat(flat);
+            let broken = self.d.cat(broken);
+            let broken = self.d.align(broken);
+            v.push(self.d.alt(flat, broken));
         }
-        let rest = self.d.cat(rest);
-        v.push(self.d.nest(self.cont, rest));
         let rhs = self.d.cat(v);
         Ok(self.after_op(op, rhs, start))
     }

@@ -46,6 +46,9 @@ pub enum Node {
     Alt(DocId, DocId),
     /// Indents the lines that start inside it.
     Nest(u32, DocId),
+    /// Indents the lines that start inside it to the column where it
+    /// starts.
+    Align(DocId),
     /// No optional line breaks inside.
     Flat(DocId),
     /// Adds a cost (in half lines) to every layout.
@@ -123,6 +126,9 @@ impl Doc {
     pub fn nest(&mut self, n: u32, d: DocId) -> DocId {
         self.push(Node::Nest(n, d))
     }
+    pub fn align(&mut self, d: DocId) -> DocId {
+        self.push(Node::Align(d))
+    }
     pub fn flat(&mut self, d: DocId) -> DocId {
         self.push(Node::Flat(d))
     }
@@ -161,6 +167,7 @@ impl Doc {
                 }
             }
             Node::Nest(_, d)
+            | Node::Align(d)
             | Node::Flat(d)
             | Node::Cost(_, d)
             | Node::KeepTogether(_, d)
@@ -441,6 +448,13 @@ impl<'a> Resolver<'a> {
             Node::Nest(n, d) => {
                 let d = *d;
                 self.eval(d, Ctx { indent: ctx.indent + n, ..ctx }).to_vec()
+            }
+            Node::Align(d) => {
+                let d = *d;
+                // After a line comment, the next text starts a new line at
+                // the current indent, so that is where it aligns.
+                let indent = if ctx.st == St::Due { ctx.indent } else { ctx.col };
+                self.eval(d, Ctx { indent, ..ctx }).to_vec()
             }
             Node::Flat(d) => {
                 let d = *d;

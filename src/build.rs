@@ -853,6 +853,7 @@ impl<'a> P<'a> {
                 let rest = self.d.nest(self.cont, rest);
                 self.d.cat(vec![first, rest])
             }
+            E::Tern(c, q, a, colon, b) if matches!(*b, E::Tern(..)) => self.ternary_chain(*c, q, *a, colon, *b),
             E::Tern(c, q, a, colon, b) => {
                 // Either on one line, or `?` and `:` each start a line.
                 let c = self.operand(*c);
@@ -868,6 +869,60 @@ impl<'a> P<'a> {
                 self.d.cat(vec![c, rest])
             }
         }
+    }
+
+    /// `c1 ? a : c2 ? b : d`, a priority mux: either on one line, or each
+    /// `: c ? x` and the final `: d` starts a line, aligned with `c1`.
+    fn ternary_chain(&mut self, c: E, q: DocId, a: E, colon: DocId, b: E) -> DocId {
+        let first = self.ternary_arm(c, q, a);
+        // Each later piece is a colon and what follows it: another arm, or
+        // the final value.
+        let mut pieces = Vec::new();
+        let mut colon = colon;
+        let mut rest = b;
+        loop {
+            match rest {
+                E::Tern(c, q, a, next_colon, b) => {
+                    pieces.push((colon, self.ternary_arm(*c, q, *a)));
+                    colon = next_colon;
+                    rest = *b;
+                }
+                last => {
+                    pieces.push((colon, self.operand(last)));
+                    break;
+                }
+            }
+        }
+        let mut flat = vec![first];
+        let mut broken = vec![first];
+        for (colon, piece) in pieces {
+            let (s1, s2, s3) = (self.sp(), self.sp(), self.sp());
+            flat.extend([s1, colon, s2, piece]);
+            let b = self.d.brk();
+            broken.extend([b, colon, s3, piece]);
+        }
+        let flat = self.d.cat(flat);
+        let flat = self.d.flat(flat);
+        let broken = self.d.cat(broken);
+        let broken = self.d.align(broken);
+        self.d.alt(flat, broken)
+    }
+
+    /// `c ? x`, one arm of a ternary chain. `? x` may start a line.
+    fn ternary_arm(&mut self, c: E, q: DocId, a: E) -> DocId {
+        let c = self.operand(c);
+        let a = self.operand(a);
+        let before_q = self.space_or_break();
+        let s = self.sp();
+        self.d.cat(vec![c, before_q, q, s, a])
+    }
+
+    /// A space, or a line break at continuation indent.
+    pub(crate) fn space_or_break(&mut self) -> DocId {
+        let s = self.sp();
+        let b = self.d.brk();
+        let b = self.d.nest(self.cont, b);
+        self.d.alt(s, b)
     }
 
     /// Keywords that open a block closed by an end keyword.
