@@ -715,10 +715,7 @@ impl<'a> Builder<'a> {
                     ty.push(self.bump());
                 }
                 if self.at("#") {
-                    let h = self.bump();
-                    let (open, items) = self.conn_items(")")?;
-                    let open = self.d.cat(vec![h, open]);
-                    ty.push(self.list(open, items, ")", ListStyle::Auto, true)?);
+                    ty.push(self.param_values()?);
                 }
                 continue;
             }
@@ -727,6 +724,14 @@ impl<'a> Builder<'a> {
         let dims = self.dims()?;
         let ty = if ty.is_empty() { None } else { Some(self.d.cat(ty)) };
         Ok((ty, dims))
+    }
+
+    /// `#(8, .W(2))`: the parameter values of a class or interface type.
+    fn param_values(&mut self) -> Parsed<DocId> {
+        let h = self.bump();
+        let (open, items) = self.conn_items(")")?;
+        let open = self.d.cat(vec![h, open]);
+        self.list(open, items, ")", ListStyle::Auto, true)
     }
 
     /// An identifier is a type when a name follows it (after a scope,
