@@ -149,6 +149,16 @@ impl<'a> Builder<'a> {
                     v.push(self.expect(";")?);
                     return Ok(Item::Doc(self.d.cat(v)));
                 }
+                // `default disable iff !rst_n;`, where the parentheses are optional.
+                "default" if self.nth(1).is("disable") => {
+                    let mut v = vec![self.bump(), self.sp(), self.bump(), self.sp()];
+                    v.push(self.expect("iff")?);
+                    v.push(self.sp());
+                    let e = self.expr()?;
+                    v.push(self.edoc(e));
+                    v.push(self.expect(";")?);
+                    return Ok(Item::Doc(self.d.cat(v)));
+                }
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "return" => {
                     let kw = self.bump();
