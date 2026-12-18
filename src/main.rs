@@ -194,10 +194,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    // The resolver recurses over the Doc; give it room.
-    rayon::ThreadPoolBuilder::new().stack_size(256 << 20).build_global().ok();
-    let handle = std::thread::Builder::new().stack_size(256 << 20).spawn(move || run(cli)).unwrap();
-    match handle.join().unwrap() {
+    match run(cli) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");

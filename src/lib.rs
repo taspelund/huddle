@@ -65,7 +65,25 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Stack for one call to `format`. The parser and the resolver recurse as
+/// deep as the input nests; 256 MiB covers nesting in the tens of
+/// thousands. The memory is only reserved, not committed, until used.
+const STACK_SIZE: usize = 256 << 20;
+
 pub fn format(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
+    // Run on a thread of our own, so that callers do not have to know how
+    // much stack formatting needs.
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(s, || format_here(src, lang, cfg))
+            .expect("spawning a formatting thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn format_here(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
     let tokens = lex(src, lang, cfg).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
     let built = build::build(src, &tokens, cfg, lang);
     let text = finish(&built.doc, &built.items, cfg);
@@ -112,4 +130,19 @@ fn check_same(a: &[String], b: &[String]) -> Result<(), Error> {
     let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
     let show = |v: &[String]| v.get(i).cloned().unwrap_or_else(|| "<end>".into());
     Err(Error::Changed { detail: format!("element {i}: {:?} became {:?}", show(a), show(b)) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_nesting_formats_on_a_default_stack() {
+        // Test threads get a 2 MiB stack, like most threads a library
+        // caller would use.
+        let depth = 3000;
+        let src = format!("module m; assign x = {}a{}; endmodule\n", "(".repeat(depth), " + b)".repeat(depth));
+        let out = format(&src, Lang::SystemVerilog, &Config::default()).unwrap();
+        assert!(out.text.starts_with("module m;\n"));
+    }
 }
