@@ -26,5 +26,11 @@ module m (
   assign masked =
       // only the low bits are valid here
       data & mask;
+
+  task t;
+    begin
+      x = 1;
+    end  /* end of block */
+  endtask
 endmodule
 // end of file

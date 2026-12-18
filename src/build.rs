@@ -207,17 +207,23 @@ impl<'a> P<'a> {
         let t = &self.t[i];
         let mut v = Vec::new();
         for (k, c) in t.trailing.iter().enumerate() {
-            let pad = if k == 0 { self.cfg.trailing_comment_spaces.max(1) } else { 1 };
-            let mut lines: Vec<(i32, Box<str>)> =
-                c.lines.iter().map(|(r, s)| (*r, s.clone().into_boxed_str())).collect();
-            lines[0].1 = format!("{SENTINEL}{}{}", " ".repeat(pad), lines[0].1).into();
-            let text = self.d.raw(lines);
-            v.push(self.d.ignore_overflow(text));
+            v.push(self.trailing_comment(c, k == 0));
         }
         if !v.is_empty() {
             v.push(self.d.end_line());
         }
         self.d.cat(v)
+    }
+
+    /// A comment at the end of a code line, marked for alignment with the
+    /// trailing comments of nearby lines. Only the first comment on a line
+    /// gets `trailing_comment_spaces` in front of it.
+    pub(crate) fn trailing_comment(&mut self, c: &Comment, first: bool) -> DocId {
+        let pad = if first { self.cfg.trailing_comment_spaces.max(1) } else { 1 };
+        let mut lines: Vec<(i32, Box<str>)> = c.lines.iter().map(|(r, s)| (*r, s.clone().into_boxed_str())).collect();
+        lines[0].1 = format!("{SENTINEL}{}{}", " ".repeat(pad), lines[0].1).into();
+        let text = self.d.raw(lines);
+        self.d.ignore_overflow(text)
     }
 
     /// The doc of token i with its comments.
@@ -276,15 +282,23 @@ impl<'a> P<'a> {
     pub(crate) fn close_parts(&mut self, i: usize) -> (DocId, DocId) {
         let t = &self.t[i];
         let mut v = Vec::new();
-        for c in &t.leading {
-            let text = self.comment_text(c);
+        for (k, c) in t.leading.iter().enumerate() {
             if c.own_line {
                 let n = self.kept_blank_lines(c.blank_lines);
                 v.push(self.line_sep(n));
+            } else if t.kind == Kind::Keyword {
+                // In `end /* c */ endtask`, the closing keyword starts a new
+                // line, so the comment ends the line before it. The next
+                // pass reads it as a trailing comment, so print it as one.
+                v.push(self.trailing_comment(c, k == 0));
+                if t.leading.get(k + 1).is_none_or(|next| next.own_line) {
+                    v.push(self.d.end_line());
+                }
+                continue;
             } else {
                 v.push(self.d.text(" "));
             }
-            v.push(text);
+            v.push(self.comment_text(c));
             if c.newline_after {
                 v.push(self.d.hard());
             }
