@@ -2010,6 +2010,91 @@ impl<'a> Builder<'a> {
         Ok((open, items))
     }
 
+    /// The arguments of a macro call, which may be empty.
+    fn macro_args(&mut self) -> Parsed<DocId> {
+        let open = self.expect("(")?;
+        let mut items = Vec::new();
+        while !self.at(")") && !self.at_eof() {
+            let first = self.begin_item();
+            let mut cells = if self.at(",") { vec![None] } else { vec![Some(self.macro_arg()?)] };
+            self.list_comma(&mut cells, ")")?;
+            items.push(ListItem { first, cells, tight: false });
+        }
+        self.list(open, items, ")", ListStyle::Auto, true)
+    }
+
+    /// One argument of a macro call: an expression or a type, a keyword,
+    /// or statements, constraints or covergroup items, which the macro
+    /// pastes into its body, as in `DV_CHECK_RANDOMIZE_WITH_FATAL(x, a < b;)`.
+    fn macro_arg(&mut self) -> Parsed<DocId> {
+        let ends_arg = |t: &Token| t.is(",") || t.is(")");
+        // A keyword on its own, as in `R_INSTR_CG_BEGIN(xor).
+        if self.cur().kind == Kind::Keyword && ends_arg(self.nth(1)) {
+            return Ok(self.bump());
+        }
+        // An expression may be a property, as in
+        // `ASSERT(name, a |-> ##1 b, clk, rst).
+        self.in_property += 1;
+        let expr = self.attempt(|p| {
+            let d = p.expr_or_type()?;
+            if ends_arg(p.cur()) { Ok(d) } else { Err(()) }
+        });
+        self.in_property -= 1;
+        if expr.is_ok() {
+            return expr;
+        }
+        let in_property = std::mem::replace(&mut self.in_property, 0);
+        let mut items = self.attempt(|p| p.macro_items(Scope::Stmt));
+        if items.is_err() {
+            items = self.attempt(|p| p.macro_items(Scope::Constraint));
+        }
+        self.in_property = in_property;
+        items
+    }
+
+    /// The statements or constraints of a macro argument: each on a line
+    /// of its own, like the statements of a block, or all on one line if
+    /// they are on one line in the source and fit.
+    fn macro_items(&mut self, scope: Scope) -> Parsed<DocId> {
+        // Any part kept as written means the argument is something else,
+        // such as constraints read as statements.
+        let warnings = self.warnings.len();
+        let mut entries = Vec::new();
+        while !self.at(",") && !self.at(")") {
+            if self.at_eof() {
+                return Err(());
+            }
+            let first = self.begin_item();
+            let out = self.sv_item(scope)?;
+            entries.push(Entry { first, out });
+        }
+        if entries.is_empty() || self.warnings.len() > warnings {
+            return Err(());
+        }
+        let docs = self.finish_entries(&entries);
+        // The comments in front of the first item belong to the argument,
+        // and the list of arguments prints them.
+        let mut flat = vec![docs[0]];
+        let mut lines = vec![docs[0]];
+        let mut one_line = true;
+        for (e, &d) in entries.iter().zip(&docs).skip(1) {
+            one_line &= !self.starts_line(e.first);
+            let c = self.entry_comments(e.first);
+            let s = self.sp();
+            flat.extend([s, c, d]);
+            let n = self.blank_lines_before(e.first);
+            let sep = self.line_sep(n);
+            lines.extend([sep, c, d]);
+        }
+        let lines = self.d.cat(lines);
+        if !one_line {
+            return Ok(lines);
+        }
+        let flat = self.d.cat(flat);
+        let flat = self.d.flat(flat);
+        Ok(self.d.alt(flat, lines))
+    }
+
     fn instance(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.ident()?];
         if self.at("#") {
@@ -2302,13 +2387,7 @@ impl<'a> Builder<'a> {
                     n = self.d.cat(v);
                 }
                 if self.at("(") {
-                    // A macro's arguments may be properties, as in
-                    // `ASSERT(name, a |-> ##1 b, clk, rst).
-                    let is_macro = t.kind == Kind::Macro;
-                    self.in_property += is_macro as u32;
-                    let a = self.call_args();
-                    self.in_property -= is_macro as u32;
-                    let a = a?;
+                    let a = if t.kind == Kind::Macro { self.macro_args()? } else { self.call_args()? };
                     return Ok(self.d.cat(vec![n, a]));
                 }
                 Ok(n)

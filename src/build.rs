@@ -685,6 +685,21 @@ impl<'a> Builder<'a> {
         Ok(self.parse_or_keep(|p| if p.vhdl { p.vhdl_item(scope) } else { p.sv_item(scope) }))
     }
 
+    /// Runs `parse`, and rewinds to where it started if it fails, so that
+    /// the caller can try another reading of the same tokens.
+    pub(crate) fn attempt<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        let start = self.pos;
+        let skip = self.skip;
+        let warnings = self.warnings.len();
+        let out = parse(self);
+        if out.is_err() {
+            self.pos = start;
+            self.skip = skip;
+            self.warnings.truncate(warnings);
+        }
+        out
+    }
+
     /// Parses one entry with `parse`. If `parse` fails or consumes nothing,
     /// rewinds, drops the warnings recorded during the attempt, and keeps
     /// the entry as written instead.
