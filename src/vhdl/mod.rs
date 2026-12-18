@@ -435,14 +435,18 @@ impl<'a> Builder<'a> {
 
     // --- Declarations -------------------------------------------------------
 
-    /// The names before the `:` of a declaration: `a, b, c`.
+    /// The names before the `:` of a declaration: `a, b, c`. Lines wrap
+    /// after a comma, at continuation indent.
     fn names(&mut self) -> Parsed<DocId> {
         let mut names = Vec::new();
         loop {
             names.push(self.ident()?);
             if self.at(",") {
                 names.push(self.bump());
-                names.push(self.sp());
+                let s = self.sp();
+                let b = self.d.brk();
+                let b = self.d.nest(self.cont, b);
+                names.push(self.d.alt(s, b));
             } else {
                 break;
             }
