@@ -445,6 +445,10 @@ impl<'a> Lexer<'a> {
                     loop {
                         match self.b.get(self.i) {
                             None | Some(b'\n') => return Err(self.err(start, "unterminated string")),
+                            // A backslash escapes the next character, or
+                            // continues the string on the next line, which
+                            // can end in CRLF.
+                            Some(b'\\') if self.b[self.i + 1..].starts_with(b"\r\n") => self.i += 3,
                             Some(b'\\') => self.i += 2,
                             Some(b'"') => {
                                 self.i += 1;
@@ -703,6 +707,12 @@ mod tests {
         let t = lex_sv("#1step #10ns #1.5us #2 s;").unwrap();
         let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["#", "1step", "#", "10ns", "#", "1.5us", "#", "2", "s", ";", ""]);
+    }
+
+    #[test]
+    fn string_continued_after_crlf() {
+        let t = lex_sv("s = \"a \\\r\n b\";\r\n").unwrap();
+        assert_eq!(t[2].text, "\"a \\\r\n b\"");
     }
 
     #[test]
