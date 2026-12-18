@@ -1039,7 +1039,7 @@ impl<'a> Builder<'a> {
             if self.at(";") {
                 self.pos += 1;
             }
-        } else if self.at(":") && self.nth(1).kind == Kind::Ident {
+        } else if self.at(":") && (self.nth(1).kind == Kind::Ident || self.nth(1).is("new")) {
             self.pos += 2;
         }
     }

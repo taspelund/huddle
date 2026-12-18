@@ -278,7 +278,8 @@ impl<'a> Builder<'a> {
             let s = self.sp();
             let c = self.bump();
             let s2 = self.sp();
-            let n = self.ident()?;
+            // `endfunction : new` ends a constructor.
+            let n = if self.at("new") { self.bump() } else { self.ident()? };
             Ok(self.d.cat(vec![s, c, s2, n]))
         } else {
             Ok(self.d.nil())
