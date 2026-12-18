@@ -58,9 +58,6 @@ pub enum Node {
     Cost(i32, DocId),
     /// Adds a cost (in half lines) to the layouts that span several lines.
     KeepTogether(i32, DocId),
-    /// The layouts of the first doc if one of them fits the page width,
-    /// otherwise those of the second.
-    Fallback(DocId, DocId),
     /// Overflow inside does not count, as for a long trailing comment.
     IgnoreOverflow(DocId),
 }
@@ -144,9 +141,6 @@ impl Doc {
     pub fn keep_together(&mut self, c: i32, d: DocId) -> DocId {
         self.push(Node::KeepTogether(c, d))
     }
-    pub fn fallback(&mut self, a: DocId, b: DocId) -> DocId {
-        self.push(Node::Fallback(a, b))
-    }
     pub fn ignore_overflow(&mut self, d: DocId) -> DocId {
         self.push(Node::IgnoreOverflow(d))
     }
@@ -167,7 +161,7 @@ impl Doc {
             Node::EndLine => None,
             Node::SpaceBeforeNext => Some(0),
             Node::Concat(v) => v.iter().map(|&c| self.flat_width(c)).sum(),
-            Node::Alt(a, b) | Node::Fallback(a, b) => {
+            Node::Alt(a, b) => {
                 match (self.flat_width(*a), self.flat_width(*b)) {
                     (Some(x), Some(y)) => Some(x.min(y)),
                     (x, y) => x.or(y),
@@ -180,12 +174,6 @@ impl Doc {
             | Node::KeepTogether(_, d)
             | Node::IgnoreOverflow(d) => self.flat_width(*d),
         }
-    }
-
-    /// True if the doc contains a forced line break or multi-line text in
-    /// every layout, i.e. it can never be on one line.
-    pub fn is_multiline(&self, id: DocId) -> bool {
-        self.flat_width(id).is_none()
     }
 }
 
@@ -315,7 +303,7 @@ impl<'a> Resolver<'a> {
         // sides of a choice, so caching choices is enough to evaluate each
         // shared doc once per context; caching every node as well kept the
         // frontiers of the whole file alive and roughly doubled peak memory.
-        let cacheable = matches!(node, Node::Alt(..) | Node::Fallback(..));
+        let cacheable = matches!(node, Node::Alt(..));
         if cacheable
             && let Some(f) = self.memo.get(&(id, ctx)) {
                 return f.clone();
@@ -483,17 +471,6 @@ impl<'a> Resolver<'a> {
                     .map(|l| Lay { pen: l.pen + if l.lines > 0 { c } else { 0 }, ..l.clone() })
                     .collect();
                 prune(v)
-            }
-            Node::Fallback(a, b) => {
-                let (a, b) = (*a, *b);
-                let fa = self.eval(a, ctx);
-                if fa.iter().any(|l| l.bad == 0) {
-                    fa.to_vec()
-                } else {
-                    let mut v = fa.to_vec();
-                    v.extend(self.eval(b, ctx).iter().cloned());
-                    prune(v)
-                }
             }
             Node::IgnoreOverflow(d) => {
                 let d = *d;

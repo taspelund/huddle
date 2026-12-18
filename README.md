@@ -68,16 +68,18 @@ The same entry works for `systemverilog` and `vhdl`.
 4. **Align trailing comments**, after the layout is fixed.
 5. **Check** that re-lexing the output gives the input's tokens and comments.
 
-The Doc language has the paper's text, line break, concatenation, choice
-and nesting, plus apfmt's extensions: `Flat` (a constraint, not a filter),
-`Cost`, `KeepTogether` (charges for breaking inside an operand, so outer
-structures break first), `Fallback`, `IgnoreOverflow` (for trailing
-comments), and a lazy `EndLine` after line comments, so that a comment at
-the end of a one-line statement does not force the statement apart.
+The Doc language has the paper's text, line break, concatenation, choice,
+nesting and alignment, plus apfmt's extensions: `Flat` (a constraint, not a
+filter), `Cost`, `KeepTogether` (charges for breaking inside an operand, so
+outer structures break first), `IgnoreOverflow` (for trailing comments),
+and a lazy `EndLine` after line comments, so that a comment at the end of a
+one-line statement does not force the statement apart.
 
 Columns are aligned while the Doc is built: the cells of neighboring rows
 (ports, declarations, named connections, case items, runs of assignments)
-are padded to common widths, so the resolver sees the real line widths.
+are padded to common widths. Each padded row is a choice between the
+padded row and the plain one, so a row drops its padding when the padding
+would make it overflow.
 
 Constructs the parser does not support are copied as written with only
 their indentation changed, and reported:
