@@ -483,8 +483,9 @@ impl<'a> P<'a> {
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
             let blank_lines = if n > 0 { self.blank_lines_before(e.first) } else { 0 };
             v.push(self.line_sep(blank_lines));
-            v.push(self.entry_comments(e.first));
-            v.push(d);
+            let comments = self.entry_comments(e.first);
+            let entry = self.d.cat(vec![comments, d]);
+            v.push(self.d.separate(entry));
         }
         self.d.cat(v)
     }

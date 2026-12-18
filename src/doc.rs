@@ -64,6 +64,11 @@ pub enum Node {
     KeepTogether(i32, DocId),
     /// Overflow inside does not count, as for a long trailing comment.
     IgnoreOverflow(DocId),
+    /// Only the cheapest layout of the doc, resolved on its own. For docs
+    /// followed by a line break, which makes the cheapest layout the best
+    /// whatever ends it; resolving them apart lets the resolver free their
+    /// memo as soon as they are done.
+    Separate(DocId),
 }
 
 #[derive(Default)]
@@ -148,6 +153,9 @@ impl Doc {
     pub fn ignore_overflow(&mut self, d: DocId) -> DocId {
         self.push(Node::IgnoreOverflow(d))
     }
+    pub fn separate(&mut self, d: DocId) -> DocId {
+        self.push(Node::Separate(d))
+    }
 
     /// The width of the narrowest single-line layout, or None if there is
     /// none. Used to align columns before resolving.
@@ -176,7 +184,8 @@ impl Doc {
             | Node::Flat(d)
             | Node::Cost(_, d)
             | Node::KeepTogether(_, d)
-            | Node::IgnoreOverflow(d) => self.flat_width(*d),
+            | Node::IgnoreOverflow(d)
+            | Node::Separate(d) => self.flat_width(*d),
         }
     }
 }
@@ -212,7 +221,16 @@ enum R {
     Nl(u32),
     Indent(u32),
     SpaceBeforeNext,
+    Rendered(Rendered),
     Cat(Rc<R>, Rc<R>),
+}
+
+/// The output of a `Node::Separate`, rendered when it was resolved, with
+/// the renderer's state at its end.
+struct Rendered {
+    text: String,
+    pending: Option<u32>,
+    space_before_next: bool,
 }
 
 #[derive(Clone)]
@@ -480,6 +498,23 @@ impl<'a> Resolver<'a> {
                 let d = *d;
                 self.eval(d, Ctx { ignore: true, ..ctx }).to_vec()
             }
+            Node::Separate(d) => {
+                let mut own = Resolver::new(self.doc, self.width);
+                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.bad, l.pen, l.col)).cloned();
+                // Render the layout now, so that the module holds text
+                // rather than the layout tree of every entry. At the start
+                // of a line, the indent of the first text is still to be
+                // written, and that indent is the current column.
+                best.into_iter()
+                    .map(|l| {
+                        let pending = if ctx.st == St::Bol { Some(ctx.col) } else { None };
+                        let mut out = Out { doc: self.doc, s: String::new(), pending, space_before_next: false };
+                        out.render(&l.r);
+                        let rendered = Rendered { text: out.s, pending: out.pending, space_before_next: out.space_before_next };
+                        Lay { r: Rc::new(R::Rendered(rendered)), ..l }
+                    })
+                    .collect()
+            }
         };
         let f = Rc::new(res);
         if cacheable {
@@ -555,6 +590,15 @@ impl Out<'_> {
                     self.space_before_next = false;
                 }
                 R::SpaceBeforeNext => self.space_before_next = true,
+                R::Rendered(r) => {
+                    // The text starts with the indent this renderer would
+                    // have written; see `Node::Separate`.
+                    if !r.text.is_empty() {
+                        self.s.push_str(&r.text);
+                    }
+                    self.pending = r.pending;
+                    self.space_before_next = r.space_before_next;
+                }
                 R::Indent(i) => {
                     if self.pending.is_some() {
                         self.pending = Some(*i);
