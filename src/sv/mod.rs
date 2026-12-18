@@ -618,7 +618,7 @@ impl<'a> Builder<'a> {
             v.push(self.bump());
         } else if self.t[start].kind == Kind::Macro
             && (last.kind == Kind::Macro || last.is(")"))
-            && (self.cur().own_line || self.at_eof())
+            && (self.at_eof() || self.cur().leading.first().map_or(self.cur().own_line, |c| c.own_line))
         {
             // A macro call, such as `uvm_info(...), needs no semicolon. It
             // must end its line, or `error "msg" would be a call to `error
