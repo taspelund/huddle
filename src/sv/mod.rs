@@ -1585,6 +1585,20 @@ impl<'a> Builder<'a> {
             let first = self.begin_item();
             let name = self.ident()?;
             let mut v = vec![name];
+            // A macro call may stand for members, as in
+            // `VECTOR_INCLUDE("members.sv"). Without a comma after it, it
+            // must end its line, like a macro call that stands for a
+            // statement.
+            let macro_start = self.pos - 1;
+            if self.t[macro_start].kind == Kind::Macro && self.at("(") {
+                v.push(self.macro_args()?);
+                if !self.at(",") && !self.at("}") {
+                    if !self.macro_call_ends(macro_start, self.pos) {
+                        return Err(());
+                    }
+                    v.push(self.d.hard());
+                }
+            }
             if let Some(d) = self.dims()? {
                 v.push(d);
             }
