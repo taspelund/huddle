@@ -90,6 +90,10 @@ pub(crate) enum RowKind {
     Defparam,
     /// A data or signal declaration.
     Decl,
+    /// A SystemVerilog declaration with a direction, such as a port
+    /// declared in a module body. It does not line up with other
+    /// declarations, which have no direction to pad.
+    DirDecl,
     /// `parameter` or `localparam`.
     Param,
     /// `typedef`.

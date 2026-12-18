@@ -1624,6 +1624,7 @@ impl<'a> Builder<'a> {
             }
         }
         let semi = self.expect(";")?;
+        let kind = if dir.is_some() { RowKind::DirDecl } else { RowKind::Decl };
         let mut cells = vec![dir, ty];
         if decls.len() == 1 {
             let (name, value, _) = decls[0];
@@ -1652,7 +1653,7 @@ impl<'a> Builder<'a> {
             v.push(semi);
             cells.push(Some(self.d.cat(v)));
         }
-        Ok(Item::Row(RowKind::Decl, cells))
+        Ok(Item::Row(kind, cells))
     }
 
     fn param_decl(&mut self) -> Parsed<Item> {
