@@ -1667,21 +1667,27 @@ impl<'a> Builder<'a> {
     }
 
     /// The names of a declaration, each with its value and comma, and the
-    /// `;` after them: `a = 1, b = 2;`.
+    /// `;` after them: `a = 1, b = 2;`. Lines wrap after a comma, at
+    /// continuation indent, rather than inside a value.
     fn declarators(&mut self, decls: Vec<(DocId, Option<DocId>, Option<DocId>)>, semi: DocId) -> DocId {
         let mut v = Vec::new();
         for (k, (name, value, comma)) in decls.into_iter().enumerate() {
             if k > 0 {
-                v.push(self.sp());
+                let s = self.sp();
+                let b = self.d.brk();
+                let b = self.d.nest(self.cont, b);
+                v.push(self.d.alt(s, b));
             }
-            v.push(name);
+            let mut one = vec![name];
             if let Some(val) = value {
-                v.push(self.sp());
-                v.push(val);
+                one.push(self.sp());
+                one.push(val);
             }
             if let Some(c) = comma {
-                v.push(c);
+                one.push(c);
             }
+            let one = self.d.cat(one);
+            v.push(self.d.keep_together(crate::build::KEEP_TOGETHER, one));
         }
         v.push(semi);
         self.d.cat(v)
