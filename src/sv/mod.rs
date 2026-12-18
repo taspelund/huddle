@@ -1811,18 +1811,22 @@ impl<'a> Builder<'a> {
             return self.dpi(kw);
         }
         let mut v = vec![kw, self.d.text(" ")];
+        // Long lists wrap after a comma.
+        let mut first = true;
         loop {
-            v.push(self.ident()?);
+            let start = self.pos;
+            let mut item = vec![self.ident()?];
             while self.at("::") {
-                v.push(self.bump());
-                if self.at("*") { v.push(self.bump()) } else { v.push(self.ident()?) }
+                item.push(self.bump());
+                if self.at("*") { item.push(self.bump()) } else { item.push(self.ident()?) }
             }
-            if self.at(",") {
-                v.push(self.bump());
-                v.push(self.sp());
-            } else {
+            let item = self.d.cat(item);
+            v.push(if first { item } else { self.wrap(start, item) });
+            first = false;
+            if !self.at(",") {
                 break;
             }
+            v.push(self.bump());
         }
         v.push(self.expect(";")?);
         Ok(self.d.cat(v))
