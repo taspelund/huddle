@@ -689,14 +689,54 @@ impl SvGen<'_> {
         }
     }
 
+    /// A comma-separated list of 1 to `max` items made by `item`.
+    fn list(&mut self, max: usize, mut item: impl FnMut(&mut Self, usize) -> String) -> String {
+        let n = 1 + self.rng.below(max);
+        (0..n).map(|i| item(self, i)).collect::<Vec<_>>().join(", ")
+    }
+
     fn module(&mut self) -> String {
-        let mut out = String::from("module gen (input logic clk, input logic [7:0] a, output logic [7:0] y);\n");
+        let params = if self.rng.below(2) == 0 {
+            let list = self.list(4, |g, i| format!("parameter int P{i} = {}", g.atom()));
+            format!("#({list}) ")
+        } else {
+            String::new()
+        };
+        let ports = self.list(8, |g, i| {
+            let dir = g.rng.pick(&["input", "output", "inout"]);
+            let dims = g.rng.pick(&["", " [7:0]", " [WIDTH-1:0]", " [3:0][7:0]"]);
+            format!("{dir} logic{dims} p{i}_{}", g.rng.pick(Self::NAMES))
+        });
+        let mut out = format!("module gen {params}(input logic clk, {ports});\n");
         let names: Vec<String> = (0..1 + self.rng.below(12)).map(|i| format!("{}_{i}", self.rng.pick(Self::NAMES))).collect();
         out.push_str(&format!("  logic [7:0] {};\n", names.join(", ")));
         for _ in 0..3 {
             out.push_str(&format!("  assign {} = {};\n", self.rng.pick(Self::NAMES), self.expr(5)));
         }
-        out.push_str(&format!("  sub u_sub (.a({}), .b({}));\n", self.expr(2), self.expr(2)));
+        let connections = self.list(8, |g, i| format!(".c{i}_{}({})", g.rng.pick(Self::NAMES), g.expr(2)));
+        let overrides = match self.rng.below(3) {
+            0 => String::new(),
+            1 => format!("#({}) ", self.list(3, |g, i| format!(".P{i}({})", g.atom()))),
+            _ => format!("#({}) ", self.list(3, |g, _| g.atom())),
+        };
+        out.push_str(&format!("  sub {overrides}u_sub ({connections});\n"));
+        let positional = self.list(6, |g, _| g.expr(1));
+        out.push_str(&format!("  sub u_pos ({positional});\n"));
+        let args = self.list(4, |g, i| format!("input logic [7:0] {}_{i}", g.rng.pick(Self::NAMES)));
+        out.push_str(&format!("  function automatic logic [7:0] f{}({args});\n", self.rng.below(10)));
+        self.stmt(1, 4, &mut out);
+        out.push_str(&format!("    return {};\n  endfunction\n", self.expr(3)));
+        out.push_str("  for (genvar i = 0; i < WIDTH; i++) begin : g_loop\n");
+        out.push_str(&format!("    assign {}[i] = {};\n", self.rng.pick(Self::NAMES), self.expr(3)));
+        out.push_str("  end\n");
+        out.push_str(&format!(
+            "  always_ff @(posedge clk) if ({}) {} <= {}; else {} <= {};\n",
+            self.expr(2),
+            self.rng.pick(Self::NAMES),
+            self.expr(3),
+            self.rng.pick(Self::NAMES),
+            self.expr(3)
+        ));
         let events: Vec<String> = (0..1 + self.rng.below(6))
             .map(|_| format!("{} {}", self.rng.pick(&["posedge", "negedge"]), self.rng.pick(Self::NAMES)))
             .collect();
@@ -745,9 +785,36 @@ impl VhdlGen<'_> {
         }
     }
 
+    /// A list of 1 to `max` items made by `item`, joined by `sep`.
+    fn list(&mut self, max: usize, sep: &str, mut item: impl FnMut(&mut Self, usize) -> String) -> String {
+        let n = 1 + self.rng.below(max);
+        (0..n).map(|i| item(self, i)).collect::<Vec<_>>().join(sep)
+    }
+
     fn architecture(&mut self) -> String {
+        let generics = self.list(3, "; ", |_, i| format!("G{i} : natural := {i}"));
+        let ports = self.list(8, "; ", |g, i| {
+            let mode = g.rng.pick(&["in", "out", "inout"]);
+            let ty = g.rng.pick(&["std_logic", "std_logic_vector(7 downto 0)", "unsigned(G0 - 1 downto 0)"]);
+            format!("p{i}_{} : {mode} {ty}", g.rng.pick(Self::NAMES))
+        });
+        let mut out = format!("entity e is\n  generic ({generics});\n  port ({ports});\nend entity;\n");
         let names: Vec<String> = (0..1 + self.rng.below(12)).map(|i| format!("{}_{i}", self.rng.pick(Self::NAMES))).collect();
-        let mut out = format!("architecture gen of e is\n  signal {} : std_logic;\nbegin\n", names.join(", "));
+        out.push_str(&format!("architecture gen of e is\n  signal {} : std_logic;\n", names.join(", ")));
+        let args = self.list(3, "; ", |g, i| format!("{}_{i} : std_logic_vector", g.rng.pick(Self::NAMES)));
+        out.push_str(&format!(
+            "  function f_{}({args}) return std_logic is\n  begin\n    return {};\n  end function;\nbegin\n",
+            self.rng.pick(Self::NAMES),
+            self.expr(3)
+        ));
+        let generic_map = self.list(3, ", ", |g, i| format!("G{i} => {}", g.expr(1)));
+        let port_map = self.list(8, ", ", |g, i| format!("c{i}_{} => {}", g.rng.pick(Self::NAMES), g.expr(2)));
+        out.push_str(&format!("  u_map : entity work.sub generic map ({generic_map}) port map ({port_map});\n"));
+        out.push_str(&format!(
+            "  g_loop : for i in 0 to G0 generate\n    {}(i) <= {};\n  end generate;\n",
+            self.rng.pick(Self::NAMES),
+            self.expr(3)
+        ));
         for _ in 0..3 {
             if self.rng.below(4) == 0 {
                 out.push_str("  -- note\n");
@@ -766,7 +833,11 @@ impl VhdlGen<'_> {
         out.push_str("  process (all)\n  begin\n");
         out.push_str(&format!("    if {} then\n      {} <= {};\n", self.expr(3), self.rng.pick(Self::NAMES), self.expr(4)));
         out.push_str(&format!("    elsif {} then\n      {} <= {};\n", self.expr(3), self.rng.pick(Self::NAMES), self.expr(4)));
-        out.push_str("    end if;\n  end process;\n");
+        out.push_str(&format!("    end if;\n    case {} is\n", self.rng.pick(Self::NAMES)));
+        for choice in ["\"00\"", "\"01\" | \"10\""] {
+            out.push_str(&format!("      when {choice} => {} <= {};\n", self.rng.pick(Self::NAMES), self.expr(3)));
+        }
+        out.push_str("      when others => null;\n    end case;\n  end process;\n");
         let waits: Vec<&str> = (0..1 + self.rng.below(6)).map(|_| self.rng.pick(Self::NAMES)).collect();
         out.push_str(&format!("  process\n  begin\n    wait on {};\n  end process;\n", waits.join(", ")));
         out.push_str("end architecture;\n");
@@ -777,9 +848,9 @@ impl VhdlGen<'_> {
 /// Checks the generated input: it formats with no warning, the output
 /// fits the width, only white space changed, and a second pass changes
 /// nothing.
-fn check_generated(src: &str, lang: Lang, width: usize) -> Result<(), String> {
-    let config = Config { max_width: width, ..Config::default() };
-    let out = format(src, lang, &config).map_err(|e| e.to_string())?;
+fn check_generated(src: &str, lang: Lang, config: &Config) -> Result<(), String> {
+    let width = config.max_width;
+    let out = format(src, lang, config).map_err(|e| e.to_string())?;
     if !out.warnings.is_empty() {
         return Err(format!("warnings: {:?}", out.warnings));
     }
@@ -791,7 +862,7 @@ fn check_generated(src: &str, lang: Lang, width: usize) -> Result<(), String> {
     if non_space(src) != non_space(&out.text) {
         return Err("text other than white space changed".into());
     }
-    let again = format(&out.text, lang, &config).map_err(|e| e.to_string())?;
+    let again = format(&out.text, lang, config).map_err(|e| e.to_string())?;
     if again.text != out.text {
         return Err(format!("second pass differs.\n--- first:\n{}\n--- second:\n{}", out.text, again.text));
     }
@@ -812,21 +883,40 @@ fn code_part(line: &str, lang: Lang) -> &str {
     line
 }
 
-fn check_generator(count: usize, generate: impl Fn(&mut Rng) -> (String, Lang)) {
+fn check_generator(count: usize, generate: impl Fn(&mut Rng) -> (String, Lang) + Sync) {
     let first: usize = match std::env::var("HDLFMT_SEED") {
         Ok(seed) => seed.parse().expect("HDLFMT_SEED must be a number"),
         Err(_) => 0,
     };
-    let mut failures = Vec::new();
-    for seed in first..first + count {
-        let mut rng = Rng::new(&format!("generated-{seed}"));
-        let (src, lang) = generate(&mut rng);
-        for width in [40, 60, 100] {
-            if let Err(e) = check_generated(&src, lang, width) {
-                failures.push(format!("seed {seed}, width {width}: {e}\n--- input:\n{src}"));
-            }
-        }
-    }
+    // Three widths with the default options, and each other layout
+    // option at width 60. (Indent 4 at width 40 leaves too little room
+    // for continuation lines to say anything about the other options.)
+    let d = Config::default;
+    let configs = [
+        ("width-40", Config { max_width: 40, ..d() }),
+        ("width-60", Config { max_width: 60, ..d() }),
+        ("width-100", d()),
+        ("width-60 no-align", Config { max_width: 60, align: false, align_trailing_comments: false, ..d() }),
+        ("width-60 indent-4", Config { max_width: 60, indent_width: 4, ..d() }),
+        (
+            "width-60 auto-lists",
+            Config { max_width: 60, port_list: ListStyle::Auto, instance_connections: ListStyle::Auto, ..d() },
+        ),
+    ];
+    let failures: Vec<String> = (first..first + count)
+        .into_par_iter()
+        .flat_map_iter(|seed| {
+            let mut rng = Rng::new(&format!("generated-{seed}"));
+            let (src, lang) = generate(&mut rng);
+            configs
+                .iter()
+                .filter_map(|(name, config)| {
+                    let e = check_generated(&src, lang, config).err()?;
+                    Some(format!("seed {seed} [{name}]: {e}\n--- input:\n{src}"))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let shown: Vec<&String> = failures.iter().take(5).collect();
     assert!(failures.is_empty(), "{} failures, first {}:\n{}", failures.len(), shown.len(), shown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n\n"));
 }
