@@ -1,7 +1,7 @@
 //! VHDL front end: parses design units, declarations and statements into a
 //! Doc, sharing lists, alignment, comments and fallback with SystemVerilog.
 
-use crate::build::{Builder, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
+use crate::build::{Builder, CloserPlace, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -162,7 +162,7 @@ impl<'a> Builder<'a> {
     /// `end [keywords] [name] ;`, with comments before `end` kept inside the
     /// block. Returns (inner comments, end clause).
     fn end_clause(&mut self) -> Parsed<(DocId, DocId)> {
-        let (inner, end) = self.expect_close("end")?;
+        let (inner, end) = self.expect_close("end", CloserPlace::NewLine)?;
         let mut v = vec![end];
         while !self.at(";") && !self.at_eof() {
             v.push(self.sp());
@@ -207,7 +207,7 @@ impl<'a> Builder<'a> {
         }
         if self.at("begin") {
             let body = self.assemble(&decls);
-            let (inner, begin) = self.expect_close("begin")?;
+            let (inner, begin) = self.expect_close("begin", CloserPlace::NewLine)?;
             let inner = self.d.cat(vec![body, inner]);
             if !decls.is_empty() || !self.t[self.pos - 1].leading.is_empty() {
                 v.push(self.nest_block(inner));
@@ -951,7 +951,7 @@ impl<'a> Builder<'a> {
     /// emitted without them.
     fn comments_before_keyword(&mut self) -> DocId {
         let i = self.pos;
-        let (inner, _) = self.close_parts(i);
+        let (inner, _) = self.close_parts(i, CloserPlace::NewLine);
         self.skip = Some(i);
         self.nest_block(inner)
     }
@@ -1242,7 +1242,7 @@ impl<'a> Builder<'a> {
         let open = self.expect("(")?;
         let items = self.assoc_items_after_open()?;
         if items.len() == 1 && items[0].cells.len() == 1 {
-            let (inner, close) = self.expect_close(")")?;
+            let (inner, close) = self.expect_close(")", CloserPlace::SameLine)?;
             let lead = self.lead_doc(items[0].first);
             let e = items[0].cells[0].unwrap();
             return Ok(self.d.cat(vec![open, lead, e, inner, close]));

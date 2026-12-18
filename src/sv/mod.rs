@@ -2,7 +2,7 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-use crate::build::{Builder, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
+use crate::build::{Builder, CloserPlace, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -263,7 +263,7 @@ impl<'a> Builder<'a> {
         if !ends.contains(&end_kw.as_str()) {
             return Err(());
         }
-        let (inner, end) = self.expect_close(&end_kw)?;
+        let (inner, end) = self.expect_close(&end_kw, CloserPlace::NewLine)?;
         let label = self.end_label()?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
@@ -365,7 +365,7 @@ impl<'a> Builder<'a> {
             entries.push(Entry { first, out });
         }
         let body = self.assemble(&entries);
-        let (inner, end) = self.expect_close("endcase")?;
+        let (inner, end) = self.expect_close("endcase", CloserPlace::NewLine)?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
         let b = self.d.brk();
@@ -576,7 +576,7 @@ impl<'a> Builder<'a> {
         let kw = self.bump();
         let entries = self.entries_until(Scope::Module, &["endgenerate"]);
         let body = self.assemble(&entries);
-        let (inner, end) = self.expect_close("endgenerate")?;
+        let (inner, end) = self.expect_close("endgenerate", CloserPlace::NewLine)?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
         let b = self.d.brk();
@@ -795,7 +795,7 @@ impl<'a> Builder<'a> {
         head.push(self.expect("{")?);
         let entries = self.entries_until(Scope::Stmt, &["}"]);
         let body = self.assemble(&entries);
-        let (inner, close) = self.expect_close("}")?;
+        let (inner, close) = self.expect_close("}", CloserPlace::NewLine)?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);
         let b = self.d.brk();
@@ -1111,7 +1111,7 @@ impl<'a> Builder<'a> {
         }
         let entries = self.entries_until(Scope::Stmt, &[end_kw]);
         let body = self.assemble(&entries);
-        let (inner, end) = self.expect_close(end_kw)?;
+        let (inner, end) = self.expect_close(end_kw, CloserPlace::NewLine)?;
         let label = self.end_label()?;
         let inner = self.d.cat(vec![body, inner]);
         let nested = self.nest_block(inner);

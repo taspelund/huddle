@@ -60,6 +60,17 @@ pub(crate) enum Item {
     Row(RowKind, Vec<Option<DocId>>),
 }
 
+/// Where a closing token is printed, relative to the code in front of it.
+/// It decides how an inline comment in front of the token is printed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloserPlace {
+    /// On the same line as the code, as in `f(a /* c */)`.
+    SameLine,
+    /// At the start of a new line, as `end` always is, and `)` is when a
+    /// list puts each item on its own line.
+    NewLine,
+}
+
 /// What a row holds. Neighboring rows align into columns only when they
 /// have the same kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,17 +322,18 @@ impl<'a> Builder<'a> {
 
     /// Comments before a closing token, placed at the inner indentation,
     /// and then the token itself.
-    pub(crate) fn close_parts(&mut self, i: usize) -> (DocId, DocId) {
+    pub(crate) fn close_parts(&mut self, i: usize, place: CloserPlace) -> (DocId, DocId) {
         let t = &self.t[i];
         let mut v = Vec::new();
         for (k, c) in t.leading.iter().enumerate() {
             if c.own_line {
                 let n = self.kept_blank_lines(c.blank_lines);
                 v.push(self.line_sep(n));
-            } else if t.kind == Kind::Keyword {
-                // In `end /* c */ endtask`, the closing keyword starts a new
-                // line, so the comment ends the line before it. The next
-                // pass reads it as a trailing comment, so print it as one.
+            } else if place == CloserPlace::NewLine {
+                // The closing token starts a new line, as `endtask` does in
+                // `end /* c */ endtask`, so the comment ends the line before
+                // it. The next pass reads it as a trailing comment, so print
+                // it as one.
                 v.push(self.trailing_comment(c, k == 0));
                 if t.leading.get(k + 1).is_none_or(|next| next.own_line) {
                     v.push(self.d.end_line());
@@ -342,13 +354,13 @@ impl<'a> Builder<'a> {
         (inner, tok)
     }
 
-    pub(crate) fn expect_close(&mut self, s: &str) -> Parsed<(DocId, DocId)> {
+    pub(crate) fn expect_close(&mut self, s: &str, place: CloserPlace) -> Parsed<(DocId, DocId)> {
         if !self.at(s) {
             return Err(());
         }
         let i = self.pos;
         self.pos += 1;
-        Ok(self.close_parts(i))
+        Ok(self.close_parts(i, place))
     }
 
     // --- Layout helpers --------------------------------------------------
@@ -521,7 +533,7 @@ impl<'a> Builder<'a> {
         } else {
             0
         };
-        let (inner, end) = self.expect_close(end_kw)?;
+        let (inner, end) = self.expect_close(end_kw, CloserPlace::NewLine)?;
         v.push(inner);
         if blank_end > 0 {
             v.push(self.d.blank(blank_end as u32));
@@ -533,10 +545,14 @@ impl<'a> Builder<'a> {
     /// A comma-separated list between an opening token (already in `open`)
     /// and the closing token `close`.
     pub(crate) fn list(&mut self, open: DocId, items: Vec<ListItem>, close: &str, style: ListStyle, together: bool) -> Parsed<DocId> {
-        let (close_inner, close_tok) = self.expect_close(close)?;
+        // The flat layout keeps `close` on the line of the last item; the
+        // others put it on a new line.
+        let close_pos = self.pos;
+        let (flat_close_inner, close_tok) = self.expect_close(close, CloserPlace::SameLine)?;
         if items.is_empty() {
-            return Ok(self.d.cat(vec![open, close_inner, close_tok]));
+            return Ok(self.d.cat(vec![open, flat_close_inner, close_tok]));
         }
+        let (close_inner, _) = self.close_parts(close_pos, CloserPlace::NewLine);
         let saved = self.skip;
         let mut flat_items = Vec::new();
         let leads: Vec<DocId> = items
@@ -581,7 +597,7 @@ impl<'a> Builder<'a> {
             joined.push(*it);
         }
         let joined = self.d.cat(joined);
-        let flat_inner = self.d.cat(vec![open, joined, close_inner, close_tok]);
+        let flat_inner = self.d.cat(vec![open, joined, flat_close_inner, close_tok]);
         let flat = self.d.flat(flat_inner);
         let mut res = vertical;
         if together && items.len() > 1 {
@@ -622,7 +638,7 @@ impl<'a> Builder<'a> {
         }
         let eof = self.pos;
         if !self.t[eof].leading.is_empty() {
-            let (inner, _) = self.close_parts(eof);
+            let (inner, _) = self.close_parts(eof, CloserPlace::NewLine);
             items.push(inner);
         }
         items
