@@ -150,8 +150,9 @@ impl<'a> Builder<'a> {
                     return self.process().map(Item::Doc);
                 }
                 // In a statement, `assign` and `force` override a variable
-                // until `deassign` or `release`.
-                "assign" | "force" => return self.cont_assign(),
+                // until `deassign` or `release`. `defparam` overrides a
+                // parameter of an instance.
+                "assign" | "force" | "defparam" => return self.cont_assign(),
                 "deassign" | "release" if scope == Scope::Stmt => {
                     let kw = self.bump();
                     let s = self.sp();
@@ -1316,7 +1317,11 @@ impl<'a> Builder<'a> {
     }
 
     fn cont_assign(&mut self) -> Parsed<Item> {
-        let kind = if self.at("force") { RowKind::Force } else { RowKind::ContAssign };
+        let kind = match self.cur().text.as_str() {
+            "force" => RowKind::Force,
+            "defparam" => RowKind::Defparam,
+            _ => RowKind::ContAssign,
+        };
         let mut kw = self.bump();
         if self.at("(") && self.nth(1).kind == Kind::Keyword {
             let s = self.sp();
