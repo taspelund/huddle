@@ -1,40 +1,10 @@
 //! VHDL front end: parses design units, declarations and statements into a
 //! Doc, sharing lists, alignment, comments and fallback with SystemVerilog.
 
-use crate::build::{Built, Ctx, E, Entry, ListItem, Out, P, PR};
-use crate::config::{Config, ListStyle};
-use crate::doc::{Doc, DocId};
+use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR};
+use crate::config::ListStyle;
+use crate::doc::DocId;
 use crate::token::{Kind, Token};
-use crate::{Error, Formatted, check_same, finish, lexer, token};
-
-pub fn format(src: &str, cfg: &Config) -> Result<Formatted, Error> {
-    let tokens = lexer::lex_vhdl(src)
-        .map_err(|e| Error::Lex { line: src[..e.offset].matches('\n').count() + 1, msg: e.msg })?;
-    let built = build(src, &tokens, cfg);
-    let text = finish(&built.doc, &built.items, cfg);
-    let out = lexer::lex_vhdl(&text).map_err(|e| Error::Changed { detail: e.msg })?;
-    check_same(&token::fingerprint(&tokens), &token::fingerprint(&out))?;
-    Ok(Formatted { text, warnings: built.warnings })
-}
-
-fn build(src: &str, tokens: &[Token], cfg: &Config) -> Built {
-    let mut p = P {
-        t: tokens,
-        src,
-        pos: 0,
-        d: Doc::default(),
-        cfg,
-        skip: None,
-        warnings: Vec::new(),
-        ind: cfg.indent_width as u32,
-        cont: 2 * cfg.indent_width as u32,
-        furthest: 0,
-        vhdl: true,
-        in_index: 0,
-    };
-    let items = p.file();
-    Built { doc: p.d, items, warnings: p.warnings }
-}
 
 fn lower(t: &Token) -> String {
     t.text.to_ascii_lowercase()

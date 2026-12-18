@@ -66,10 +66,22 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub fn format(src: &str, lang: Lang, cfg: &Config) -> Result<Formatted, Error> {
+    let tokens = lex(src, lang, cfg).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
+    let built = build::build(src, &tokens, cfg, lang);
+    let text = finish(&built.doc, &built.items, cfg);
+    let out_tokens = lex(&text, lang, cfg).map_err(|e| Error::Changed { detail: e.msg })?;
+    check_same(&token::fingerprint(&tokens), &token::fingerprint(&out_tokens))?;
+    Ok(Formatted { text, warnings: built.warnings })
+}
+
+/// Lexes with the keywords of `lang`. The input and the output of `format`
+/// go through this one function, so that they are compared token for token
+/// under the same rules.
+fn lex(src: &str, lang: Lang, cfg: &Config) -> Result<Vec<token::Token>, lexer::LexError> {
     match lang {
-        Lang::Verilog => format_sv(src, cfg, cfg.v_files == config::VFiles::Systemverilog),
-        Lang::SystemVerilog => format_sv(src, cfg, true),
-        Lang::Vhdl => vhdl::format(src, cfg),
+        Lang::Verilog => lexer::lex(src, cfg.v_files == config::VFiles::Systemverilog),
+        Lang::SystemVerilog => lexer::lex(src, true),
+        Lang::Vhdl => lexer::lex_vhdl(src),
     }
 }
 
@@ -77,17 +89,8 @@ fn line_of(src: &str, offset: usize) -> usize {
     src[..offset.min(src.len())].matches('\n').count() + 1
 }
 
-fn format_sv(src: &str, cfg: &Config, sv_keywords: bool) -> Result<Formatted, Error> {
-    let tokens = lexer::lex(src, sv_keywords).map_err(|e| Error::Lex { line: line_of(src, e.offset), msg: e.msg })?;
-    let built = sv::build(src, &tokens, cfg);
-    let text = finish(&built.doc, &built.items, cfg);
-    let out_tokens = lexer::lex(&text, sv_keywords).map_err(|e| Error::Changed { detail: e.msg })?;
-    check_same(&token::fingerprint(&tokens), &token::fingerprint(&out_tokens))?;
-    Ok(Formatted { text, warnings: built.warnings })
-}
-
 /// Resolves and renders the items, then aligns trailing comments.
-pub(crate) fn finish(doc: &doc::Doc, items: &[doc::DocId], cfg: &Config) -> String {
+fn finish(doc: &doc::Doc, items: &[doc::DocId], cfg: &Config) -> String {
     let text = doc::render_items(doc, items, cfg.max_width as u32);
     let mut text = doc::align_trailing_comments(&text, cfg.max_width, cfg.align_trailing_comments);
     while text.ends_with("\n\n") {
@@ -102,7 +105,7 @@ pub(crate) fn finish(doc: &doc::Doc, items: &[doc::DocId], cfg: &Config) -> Stri
     text
 }
 
-pub(crate) fn check_same(a: &[String], b: &[String]) -> Result<(), Error> {
+fn check_same(a: &[String], b: &[String]) -> Result<(), Error> {
     if a == b {
         return Ok(());
     }

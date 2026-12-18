@@ -2,9 +2,9 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-use crate::build::{Built, Ctx, E, Entry, ListItem, Out, P, PR};
-use crate::config::{Config, ListStyle};
-use crate::doc::{Doc, DocId};
+use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR};
+use crate::config::ListStyle;
+use crate::doc::DocId;
 use crate::token::{Kind, Token};
 
 const DIRECTIONS: &[&str] = &["input", "output", "inout", "ref"];
@@ -51,25 +51,6 @@ fn bin_prec(t: &Token) -> Option<u8> {
 const UNARY: &[&str] = &["+", "-", "!", "~", "&", "~&", "|", "~|", "^", "~^", "^~", "++", "--"];
 const ASSIGN_OPS: &[&str] =
     &["=", "<=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="];
-
-pub fn build(src: &str, tokens: &[Token], cfg: &Config) -> Built {
-    let mut p = P {
-        t: tokens,
-        src,
-        pos: 0,
-        d: Doc::default(),
-        cfg,
-        skip: None,
-        warnings: Vec::new(),
-        ind: cfg.indent_width as u32,
-        cont: 2 * cfg.indent_width as u32,
-        furthest: 0,
-        vhdl: false,
-        in_index: 0,
-    };
-    let items = p.file();
-    Built { doc: p.d, items, warnings: p.warnings }
-}
 
 impl<'a> P<'a> {
     // --- Items and statements ---------------------------------------------

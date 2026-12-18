@@ -4,12 +4,33 @@
 
 use crate::config::{Config, KeywordCase, ListStyle};
 use crate::doc::{Doc, DocId, SENTINEL};
+use crate::Lang;
 use crate::token::{Comment, Kind, Token};
 
 pub struct Built {
     pub doc: Doc,
     pub items: Vec<DocId>,
     pub warnings: Vec<String>,
+}
+
+/// Builds the Doc of a token stream from `lexer::lex` or `lexer::lex_vhdl`.
+pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
+    let mut p = P {
+        t: tokens,
+        src,
+        pos: 0,
+        d: Doc::default(),
+        cfg,
+        skip: None,
+        warnings: Vec::new(),
+        ind: cfg.indent_width as u32,
+        cont: 2 * cfg.indent_width as u32,
+        furthest: 0,
+        vhdl: lang == Lang::Vhdl,
+        in_index: 0,
+    };
+    let items = p.file();
+    Built { doc: p.d, items, warnings: p.warnings }
 }
 
 pub(crate) type PR<T> = Result<T, ()>;
