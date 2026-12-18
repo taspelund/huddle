@@ -85,6 +85,7 @@ impl<'a> Builder<'a> {
                 "parameter" | "localparam" => return self.param_decl(),
                 "typedef" => return self.typedef(),
                 "import" | "export" => return self.import().map(Item::Doc),
+                "modport" => return self.modport().map(Item::Doc),
                 "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "return" => {
                     let kw = self.bump();
@@ -927,6 +928,59 @@ impl<'a> Builder<'a> {
         n.push(self.expect(";")?);
         let name = self.d.cat(n);
         Ok(Item::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
+    }
+
+    /// `modport name (dir a, b, dir c, import f, clocking cb), ...;`
+    fn modport(&mut self) -> Parsed<DocId> {
+        let mut v = vec![self.bump()];
+        loop {
+            v.push(self.sp());
+            v.push(self.ident()?);
+            v.push(self.sp());
+            let open = self.expect("(")?;
+            let mut items = Vec::new();
+            while !self.at(")") && !self.at_eof() {
+                let first = self.begin_item();
+                let mut cell = Vec::new();
+                match self.cur().text.as_str() {
+                    "input" | "output" | "inout" | "ref" | "clocking" => {
+                        cell.push(self.bump());
+                        cell.push(self.sp());
+                    }
+                    "import" | "export" => {
+                        cell.push(self.bump());
+                        cell.push(self.sp());
+                        if self.at("task") || self.at("function") {
+                            cell.push(self.bump());
+                            cell.push(self.sp());
+                        }
+                    }
+                    _ => {}
+                }
+                if self.at(".") {
+                    // `.name(expr)`, a modport expression.
+                    cell.push(self.bump());
+                    cell.push(self.ident()?);
+                    cell.push(self.paren_expr()?);
+                } else {
+                    cell.push(self.ident()?);
+                }
+                if self.at(",") {
+                    cell.push(self.bump());
+                } else if !self.at(")") {
+                    return Err(());
+                }
+                let cell = self.d.cat(cell);
+                items.push(ListItem { first, cells: vec![Some(cell)], tight: false });
+            }
+            v.push(self.list(open, items, ")", ListStyle::Auto, true)?);
+            if !self.at(",") {
+                break;
+            }
+            v.push(self.bump());
+        }
+        v.push(self.expect(";")?);
+        Ok(self.d.cat(v))
     }
 
     fn import(&mut self) -> Parsed<DocId> {
