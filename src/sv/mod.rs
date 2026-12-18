@@ -936,6 +936,27 @@ impl<'a> Builder<'a> {
         Ok(Item::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
     }
 
+    /// The rest of `import "DPI-C" [context|pure] [c_name =] function
+    /// prototype;` or `export "DPI-C" [c_name =] function name;` after
+    /// `import` or `export` (in `kw`).
+    fn dpi(&mut self, kw: DocId) -> Parsed<DocId> {
+        let mut quals = vec![kw, self.sp(), self.bump(), self.sp()];
+        if self.at("context") || self.at("pure") {
+            quals.push(self.bump());
+            quals.push(self.sp());
+        }
+        if self.cur().kind == Kind::Ident && self.nth(1).is("=") {
+            quals.push(self.bump());
+            quals.push(self.sp());
+            quals.push(self.bump());
+            quals.push(self.sp());
+        }
+        if !(self.at("function") || self.at("task")) {
+            return Err(());
+        }
+        self.subroutine(quals)
+    }
+
     /// `modport name (dir a, b, dir c, import f, clocking cb), ...;`
     fn modport(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.bump()];
@@ -991,12 +1012,11 @@ impl<'a> Builder<'a> {
 
     fn import(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
+        if self.cur().kind == Kind::Str {
+            return self.dpi(kw);
+        }
         let mut v = vec![kw, self.d.text(" ")];
         loop {
-            if self.cur().kind == Kind::Str {
-                // import "DPI-C" ... is not supported.
-                return Err(());
-            }
             v.push(self.ident()?);
             while self.at("::") {
                 v.push(self.bump());
