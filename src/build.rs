@@ -29,6 +29,7 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
         furthest: 0,
         vhdl: lang == Lang::Vhdl,
         in_index: 0,
+        in_property: 0,
     };
     let items = p.file();
     Built { doc: p.d, items, warnings: p.warnings }
@@ -172,6 +173,10 @@ pub(crate) struct Builder<'a> {
     pub(crate) vhdl: bool,
     /// Inside `[...]`, where arithmetic is written without spaces.
     pub(crate) in_index: u32,
+    /// Inside a SystemVerilog property or sequence, where `and`, `or`,
+    /// `not`, `iff` and the other word operators of assertions apply.
+    /// Elsewhere `or` separates events, as in `@(posedge a or posedge b)`.
+    pub(crate) in_property: u32,
 }
 
 impl<'a> Builder<'a> {

@@ -1,7 +1,9 @@
 module fb;
   logic a;
-  assert property (@(posedge clk) a |->
-                   ##1 b);
+  specify
+      (a => b) =
+        (1, 2);
+    endspecify
   covergroup cg @(posedge clk);
     coverpoint a;
   endgroup

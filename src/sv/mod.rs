@@ -2,7 +2,7 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-use crate::build::{Builder, CloserPlace, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
+use crate::build::{Builder, CloserPlace, Entry, Expr, Item, ListItem, Op, Parsed, RowKind, Scope};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -29,29 +29,48 @@ fn closes(s: &str) -> bool {
 
 /// The precedence of `+` and `-`. In an index, operators at this level and
 /// tighter are printed without spaces (see `spaces_in_index_arithmetic`).
-pub(crate) const ADDITIVE_PREC: u8 = 11;
+pub(crate) const ADDITIVE_PREC: u8 = 19;
+/// The precedence of a cycle delay between sequences, `a ##1 b`.
+const DELAY_PREC: u8 = 9;
 
-fn bin_prec(t: &Token) -> Option<u8> {
+/// The precedence of the binary operator at `t`, from IEEE 1800 tables
+/// 11-2 (expressions) and 16-3 (sequences and properties), which binds
+/// looser than any expression operator. The word operators of properties
+/// count only inside one (`property`).
+fn bin_prec(t: &Token, property: bool) -> Option<u8> {
     if !matches!(t.kind, Kind::Op | Kind::Keyword) {
         return None;
     }
     Some(match t.text.as_str() {
-        "->" | "<->" | "|->" | "|=>" => 1,
-        "||" => 3,
-        "&&" => 4,
-        "|" => 5,
-        "^" | "~^" | "^~" => 6,
-        "&" => 7,
-        "==" | "!=" | "===" | "!==" | "==?" | "!=?" => 8,
-        "<" | "<=" | ">" | ">=" | "inside" | "dist" => 9,
-        "<<" | ">>" | "<<<" | ">>>" => 10,
+        "|->" | "|=>" | "#-#" | "#=#" => 1,
+        "until" | "s_until" | "until_with" | "s_until_with" | "implies" if property => 2,
+        "iff" if property => 3,
+        "or" if property => 4,
+        "and" if property => 5,
+        "intersect" if property => 6,
+        "within" if property => 7,
+        "throughout" if property => 8,
+        "##" => DELAY_PREC,
+        "->" | "<->" => 10,
+        "||" => 11,
+        "&&" => 12,
+        "|" => 13,
+        "^" | "~^" | "^~" => 14,
+        "&" => 15,
+        "==" | "!=" | "===" | "!==" | "==?" | "!=?" => 16,
+        "<" | "<=" | ">" | ">=" | "inside" | "dist" => 17,
+        "<<" | ">>" | "<<<" | ">>>" => 18,
         "+" | "-" => ADDITIVE_PREC,
-        "*" | "/" | "%" => 12,
-        "**" => 13,
+        "*" | "/" | "%" => 20,
+        "**" => 21,
         _ => return None,
     })
 }
 
+/// Unary operators of properties, which may take a range in brackets:
+/// `nexttime [2] p`, `s_eventually [1:$] p`.
+const PROPERTY_UNARY: &[&str] =
+    &["not", "nexttime", "s_nexttime", "always", "s_always", "eventually", "s_eventually"];
 const UNARY: &[&str] = &["+", "-", "!", "~", "&", "~&", "|", "~|", "^", "~^", "^~", "++", "--"];
 const ASSIGN_OPS: &[&str] =
     &["=", "<=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="];
@@ -445,6 +464,13 @@ impl<'a> Builder<'a> {
     /// `@(posedge clk) disable iff (!rst_n) a |-> b`. Returns the clock and
     /// reset, if any, and the property.
     fn property_spec(&mut self) -> Parsed<(Option<DocId>, DocId)> {
+        self.in_property += 1;
+        let spec = self.property_spec_inner();
+        self.in_property -= 1;
+        spec
+    }
+
+    fn property_spec_inner(&mut self) -> Parsed<(Option<DocId>, DocId)> {
         let mut prefix = Vec::new();
         if self.at("@") {
             prefix.push(self.timing()?);
@@ -1570,11 +1596,11 @@ impl<'a> Builder<'a> {
 
     fn binary(&mut self, min: u8) -> Parsed<Expr> {
         let mut lhs = self.unary()?;
-        while let Some(p) = bin_prec(self.cur()) {
+        while let Some(p) = bin_prec(self.cur(), self.in_property > 0) {
             if p < min {
                 break;
             }
-            let op = self.op();
+            let op = if p == DELAY_PREC { self.cycle_delay()? } else { self.op() };
             let rhs = if self.t[self.pos - 1].is("inside") || self.t[self.pos - 1].is("dist") {
                 self.unary()?
             } else {
@@ -1591,6 +1617,31 @@ impl<'a> Builder<'a> {
             let e = self.unary()?;
             return Ok(Expr::Unary(op, Box::new(e)));
         }
+        // Prefixes of sequences and properties, each followed by a space
+        // (so `last` is one): a delay, `##1 b`; and inside a property, a
+        // clock, `@(posedge clk) a`, and the word operators, `not p`,
+        // `nexttime [2] p`, `s_eventually [1:$] p`.
+        let first = self.first_printed_char(self.pos);
+        let prefix = if self.at("##") {
+            Some(self.cycle_delay()?.doc)
+        } else if self.in_property > 0 && self.at("@") {
+            Some(self.timing()?)
+        } else if self.in_property > 0 && self.at_any(PROPERTY_UNARY) {
+            let mut v = vec![self.bump()];
+            if self.at("[") {
+                v.push(self.sp());
+                v.push(self.select()?);
+            }
+            Some(self.d.cat(v))
+        } else {
+            None
+        };
+        if let Some(p) = prefix {
+            let s = self.sp();
+            let doc = self.d.cat(vec![p, s]);
+            let e = self.unary()?;
+            return Ok(Expr::Unary(Op { doc, first, last: ' ' }, Box::new(e)));
+        }
         let c = self.first_printed_char(self.pos);
         let p = self.postfix()?;
         Ok(Expr::Primary(p, c))
@@ -1599,7 +1650,15 @@ impl<'a> Builder<'a> {
     fn postfix(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.primary()?];
         loop {
-            if self.at("[") {
+            // A repetition: `[*3]`, `[*1:$]`, `[*]`, `[+]`, `[->2]`, `[=1]`.
+            if self.at("[") && self.nth(1).kind == Kind::Op && matches!(self.nth(1).text.as_str(), "*" | "+" | "->" | "=") {
+                let mut r = vec![self.bump(), self.bump()];
+                if !self.at("]") {
+                    r.push(self.range_in_brackets()?);
+                }
+                r.push(self.expect("]")?);
+                v.push(self.d.cat(r));
+            } else if self.at("[") {
                 v.push(self.select()?);
             } else if self.at(".") && (self.nth(1).kind == Kind::Ident || self.nth(1).is("new")) {
                 v.push(self.bump());
@@ -1611,6 +1670,41 @@ impl<'a> Builder<'a> {
             } else {
                 break;
             }
+        }
+        Ok(self.d.cat(v))
+    }
+
+    /// `##` and its delay, `##1`, `##N`, `##[1:3]`, `##[*]` or `##(n)`,
+    /// as an operator.
+    fn cycle_delay(&mut self) -> Parsed<Op> {
+        let mut v = vec![self.bump()];
+        if self.at("[") {
+            let open = self.bump();
+            let inner = if (self.at("*") || self.at("+")) && self.nth(1).is("]") {
+                self.bump()
+            } else {
+                self.range_in_brackets()?
+            };
+            let close = self.expect("]")?;
+            v.push(self.d.cat(vec![open, inner, close]));
+        } else if self.at("(") {
+            v.push(self.paren_expr()?);
+        } else {
+            v.push(self.primary()?);
+        }
+        let last = self.t[self.pos - 1].text.chars().last().unwrap_or(' ');
+        Ok(Op { doc: self.d.cat(v), first: '#', last })
+    }
+
+    /// `a` or `a:b` inside brackets that the caller handles, where `b` may
+    /// be `$`.
+    fn range_in_brackets(&mut self) -> Parsed<DocId> {
+        let e = self.expr()?;
+        let mut v = vec![self.edoc(e)];
+        if self.at(":") {
+            v.push(self.bump());
+            let e = self.expr()?;
+            v.push(self.edoc(e));
         }
         Ok(self.d.cat(v))
     }
@@ -1678,7 +1772,13 @@ impl<'a> Builder<'a> {
                     n = self.d.cat(v);
                 }
                 if self.at("(") {
-                    let a = self.call_args()?;
+                    // A macro's arguments may be properties, as in
+                    // `ASSERT(name, a |-> ##1 b, clk, rst).
+                    let is_macro = t.kind == Kind::Macro;
+                    self.in_property += is_macro as u32;
+                    let a = self.call_args();
+                    self.in_property -= is_macro as u32;
+                    let a = a?;
                     return Ok(self.d.cat(vec![n, a]));
                 }
                 Ok(n)
