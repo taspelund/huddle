@@ -144,7 +144,7 @@ impl<'a> Builder<'a> {
                         v.push(self.sp());
                         v.push(self.bump());
                         v.push(self.sp());
-                        v.push(self.timing()?);
+                        v.push(self.clocking_skew()?);
                     }
                     v.push(self.expect(";")?);
                     return Ok(Item::Doc(self.d.cat(v)));
@@ -826,6 +826,25 @@ impl<'a> Builder<'a> {
         Ok(self.d.cat(vec![head, nested, b, end, label]))
     }
 
+    /// A clocking skew: an edge, a delay, or both, as in `negedge`, `#1`,
+    /// `posedge #2`.
+    fn clocking_skew(&mut self) -> Parsed<DocId> {
+        let mut v = Vec::new();
+        if self.at_any(&["posedge", "negedge", "edge"]) {
+            v.push(self.bump());
+        }
+        if self.at("#") {
+            if !v.is_empty() {
+                v.push(self.sp());
+            }
+            v.push(self.timing()?);
+        }
+        if v.is_empty() {
+            return Err(());
+        }
+        Ok(self.d.cat(v))
+    }
+
     fn generate(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let entries = self.entries_until(Scope::Module, &["endgenerate"]);
@@ -1133,10 +1152,10 @@ impl<'a> Builder<'a> {
         let mut dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
         // A clocking block signal's skew, as in `input #1step a;`.
         if let Some(d) = dir
-            && (self.at("#") || self.at("@"))
+            && self.at_any(&["#", "posedge", "negedge", "edge"])
         {
             let s = self.sp();
-            let skew = self.timing()?;
+            let skew = self.clocking_skew()?;
             dir = Some(self.d.cat(vec![d, s, skew]));
         }
         let ty = self.type_cell()?;
