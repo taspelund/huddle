@@ -810,14 +810,38 @@ impl<'a> Builder<'a> {
 
     fn do_while(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
-        let block = self.at("begin");
-        let body = self.body(Scope::Stmt)?;
-        let sep = if block { self.sp() } else { self.d.brk() };
+        if self.at("begin") {
+            let body = self.body(Scope::Stmt)?;
+            let tail = self.do_while_tail()?;
+            let s = self.sp();
+            return Ok(self.d.cat(vec![kw, body, s, tail]));
+        }
+        // A statement on the line of `do` keeps `while` on that line too,
+        // where it cannot be read as a loop of its own: `do k--; while (k);`.
+        // A statement on the next line puts `while` on the line after it.
+        let stmt = match self.item(Scope::Stmt)? {
+            Item::Doc(d) => d,
+            Item::Row(_, cells) => self.join_row(&cells),
+        };
+        let tail = self.do_while_tail()?;
+        let (s1, s2) = (self.sp(), self.sp());
+        let same = self.d.cat(vec![s1, stmt, s2, tail]);
+        let same = self.d.flat(same);
+        let (b1, b2) = (self.d.brk(), self.d.brk());
+        let next = self.d.cat(vec![b1, stmt]);
+        let next = self.nest_block(next);
+        let next = self.d.cat(vec![next, b2, tail]);
+        let rest = self.d.alt(same, next);
+        Ok(self.d.cat(vec![kw, rest]))
+    }
+
+    /// `while (cond);` at the end of `do ... while`.
+    fn do_while_tail(&mut self) -> Parsed<DocId> {
         let w = self.expect("while")?;
         let s = self.sp();
         let cond = self.paren_expr()?;
         let semi = self.expect(";")?;
-        Ok(self.d.cat(vec![kw, body, sep, w, s, cond, semi]))
+        Ok(self.d.cat(vec![w, s, cond, semi]))
     }
 
     /// `@(...)`, `@*`, `@name`, `#delay`.
