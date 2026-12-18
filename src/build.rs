@@ -16,7 +16,7 @@ pub struct Built {
 
 /// Builds the Doc of a token stream from `lexer::lex` or `lexer::lex_vhdl`.
 pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
-    let mut p = P {
+    let mut p = Builder {
         t: tokens,
         src,
         pos: 0,
@@ -34,15 +34,19 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
     Built { doc: p.d, items, warnings: p.warnings }
 }
 
-pub(crate) type PR<T> = Result<T, ()>;
+/// The result of trying to parse a construct. `Err` means the tokens at the
+/// current position are not that construct, and the caller tries another
+/// or keeps the entry as written.
+pub(crate) type Parsed<T> = Result<T, ()>;
 
 /// Cost, in half lines, of breaking inside an operand. Large, so that the
 /// resolver breaks outer structures before inner ones (apfmt's
 /// KeepTogether).
 pub(crate) const KEEP_TOGETHER: i32 = 200;
 
+/// Where an item appears, which decides the constructs it can be.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ctx {
+pub(crate) enum Scope {
     /// Module, package and generate items.
     Module,
     /// Procedural statements (and block-level declarations).
@@ -51,7 +55,7 @@ pub(crate) enum Ctx {
 
 /// A parsed item: a finished doc, or a row of cells that can be aligned
 /// with similar rows next to it. The last cell is never padded.
-pub(crate) enum Out {
+pub(crate) enum Item {
     Doc(DocId),
     Row(RowKind, Vec<Option<DocId>>),
 }
@@ -88,7 +92,7 @@ pub(crate) enum RowKind {
 
 pub(crate) struct Entry {
     pub(crate) first: usize,
-    pub(crate) out: Out,
+    pub(crate) out: Item,
 }
 
 /// An element of a comma-separated list, with its comma in the last cell.
@@ -110,35 +114,43 @@ pub(crate) struct Op {
     pub(crate) last: char,
 }
 
-pub(crate) enum E {
+/// A parsed expression, kept as a tree until its layout is decided.
+pub(crate) enum Expr {
     /// A primary, with the first character printed for it.
-    P(DocId, char),
-    Un(Op, Box<E>),
-    Bin(Box<E>, Op, u8, Box<E>),
-    Tern(Box<E>, DocId, Box<E>, DocId, Box<E>),
+    Primary(DocId, char),
+    Unary(Op, Box<Expr>),
+    Binary(Box<Expr>, Op, u8, Box<Expr>),
+    Ternary(Box<Expr>, DocId, Box<Expr>, DocId, Box<Expr>),
 }
 
-impl E {
+impl Expr {
     /// The first character printed for the expression.
     pub(crate) fn first_char(&self) -> char {
         match self {
-            E::P(_, c) => *c,
-            E::Un(op, _) => op.first,
-            E::Bin(l, ..) | E::Tern(l, ..) => l.first_char(),
+            Expr::Primary(_, c) => *c,
+            Expr::Unary(op, _) => op.first,
+            Expr::Binary(l, ..) | Expr::Ternary(l, ..) => l.first_char(),
         }
     }
 }
 
-pub(crate) struct P<'a> {
+/// Parses a file's tokens and builds the doc of its possible layouts. The
+/// language front ends in `sv` and `vhdl` are `impl` blocks on this type.
+pub(crate) struct Builder<'a> {
+    /// The tokens of the file, ending with an end-of-file token.
     pub(crate) t: &'a [Token],
     pub(crate) src: &'a str,
+    /// The index in `t` of the next token to parse.
     pub(crate) pos: usize,
+    /// The doc being built.
     pub(crate) d: Doc,
     pub(crate) cfg: &'a Config,
     /// The token whose leading comments the caller emits itself.
     pub(crate) skip: Option<usize>,
     pub(crate) warnings: Vec<String>,
+    /// Spaces per block indentation level.
     pub(crate) ind: u32,
+    /// Spaces of continuation indent, for lines that continue a statement.
     pub(crate) cont: u32,
     /// The furthest token the parser consumed, to report where an
     /// unsupported construct stops parsing.
@@ -149,7 +161,7 @@ pub(crate) struct P<'a> {
     pub(crate) in_index: u32,
 }
 
-impl<'a> P<'a> {
+impl<'a> Builder<'a> {
     // --- Tokens ----------------------------------------------------------
 
     pub(crate) fn cur(&self) -> &'a Token {
@@ -289,11 +301,11 @@ impl<'a> P<'a> {
         if self.at(s) { Some(self.bump()) } else { None }
     }
 
-    pub(crate) fn expect(&mut self, s: &str) -> PR<DocId> {
+    pub(crate) fn expect(&mut self, s: &str) -> Parsed<DocId> {
         self.eat(s).ok_or(())
     }
 
-    pub(crate) fn ident(&mut self) -> PR<DocId> {
+    pub(crate) fn ident(&mut self) -> Parsed<DocId> {
         if self.cur().kind == Kind::Ident || self.cur().kind == Kind::Macro { Ok(self.bump()) } else { Err(()) }
     }
 
@@ -330,7 +342,7 @@ impl<'a> P<'a> {
         (inner, tok)
     }
 
-    pub(crate) fn expect_close(&mut self, s: &str) -> PR<(DocId, DocId)> {
+    pub(crate) fn expect_close(&mut self, s: &str) -> Parsed<(DocId, DocId)> {
         if !self.at(s) {
             return Err(());
         }
@@ -446,14 +458,14 @@ impl<'a> P<'a> {
         let mut i = 0;
         while i < entries.len() {
             match &entries[i].out {
-                Out::Doc(d) => {
+                Item::Doc(d) => {
                     docs[i] = *d;
                     i += 1;
                 }
-                Out::Row(kind, _) => {
+                Item::Row(kind, _) => {
                     let mut j = i + 1;
                     while j < entries.len()
-                        && matches!(&entries[j].out, Out::Row(k, _) if k == kind)
+                        && matches!(&entries[j].out, Item::Row(k, _) if k == kind)
                         && !(blank_breaks_run && self.blank_lines_before(entries[j].first) > 0)
                     {
                         j += 1;
@@ -461,8 +473,8 @@ impl<'a> P<'a> {
                     let rows: Vec<Vec<Option<DocId>>> = entries[i..j]
                         .iter()
                         .map(|e| match &e.out {
-                            Out::Row(_, cells) => cells.clone(),
-                            Out::Doc(_) => unreachable!(),
+                            Item::Row(_, cells) => cells.clone(),
+                            Item::Doc(_) => unreachable!(),
                         })
                         .collect();
                     for (k, d) in self.align_rows(&rows, *kind == RowKind::Connection).into_iter().enumerate() {
@@ -496,7 +508,7 @@ impl<'a> P<'a> {
 
     /// The body of a module, interface or package: unlike `begin` blocks,
     /// it keeps a blank line after the header and before the end keyword.
-    pub(crate) fn unit_body(&mut self, entries: &[Entry], end_kw: &str) -> PR<(DocId, DocId)> {
+    pub(crate) fn unit_body(&mut self, entries: &[Entry], end_kw: &str) -> Parsed<(DocId, DocId)> {
         let mut v = Vec::new();
         let blank_start = entries.first().map_or(0, |e| self.blank_lines_before(e.first));
         if blank_start > 0 {
@@ -520,7 +532,7 @@ impl<'a> P<'a> {
 
     /// A comma-separated list between an opening token (already in `open`)
     /// and the closing token `close`.
-    pub(crate) fn list(&mut self, open: DocId, items: Vec<ListItem>, close: &str, style: ListStyle, together: bool) -> PR<DocId> {
+    pub(crate) fn list(&mut self, open: DocId, items: Vec<ListItem>, close: &str, style: ListStyle, together: bool) -> Parsed<DocId> {
         let (close_inner, close_tok) = self.expect_close(close)?;
         if items.is_empty() {
             return Ok(self.d.cat(vec![open, close_inner, close_tok]));
@@ -543,7 +555,7 @@ impl<'a> P<'a> {
         let entries: Vec<Entry> =
             {
                 let kind = if items.iter().any(|it| it.tight) { RowKind::Connection } else { RowKind::ListItem };
-                items.iter().map(|it| Entry { first: it.first, out: Out::Row(kind, it.cells.clone()) }).collect()
+                items.iter().map(|it| Entry { first: it.first, out: Item::Row(kind, it.cells.clone()) }).collect()
             };
         let aligned = self.finish_entries_in(&entries, false);
         let mut vert = Vec::new();
@@ -590,14 +602,14 @@ impl<'a> P<'a> {
         let mut items = Vec::new();
         let mut entries = Vec::new();
         while !self.at_eof() {
-            let e = self.entry(Ctx::Module);
+            let e = self.entry(Scope::Module);
             entries.push(e);
         }
         // Top-level items are resolved one by one, so each carries its own
         // separator and comments.
         let docs = self.finish_entries(&entries);
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
-            let one = [Entry { first: e.first, out: Out::Doc(d) }];
+            let one = [Entry { first: e.first, out: Item::Doc(d) }];
             let doc = self.assemble(&one);
             let blank_lines = if n > 0 { self.blank_lines_before(e.first) } else { 0 };
             let item = if blank_lines > 0 {
@@ -617,21 +629,21 @@ impl<'a> P<'a> {
     }
 
     /// Parses statements or items until one of the end keywords.
-    pub(crate) fn entries_until(&mut self, ctx: Ctx, ends: &[&str]) -> Vec<Entry> {
+    pub(crate) fn entries_until(&mut self, scope: Scope, ends: &[&str]) -> Vec<Entry> {
         let mut v = Vec::new();
         while !self.at_eof() && !self.at_any(ends) {
-            v.push(self.entry(ctx));
+            v.push(self.entry(scope));
         }
         v
     }
 
     /// Parses one block entry; the entry's first-token comments are left
     /// to `assemble`.
-    pub(crate) fn entry(&mut self, ctx: Ctx) -> Entry {
+    pub(crate) fn entry(&mut self, scope: Scope) -> Entry {
         let first = self.begin_item();
         // expect(): callers stop at the end of the file before asking for
         // another entry.
-        let out = self.item(ctx).expect("entry() called at end of file");
+        let out = self.item(scope).expect("entry() called at end of file");
         Entry { first, out }
     }
 
@@ -639,17 +651,17 @@ impl<'a> P<'a> {
     /// does not support it. Fails only at the end of the file, where there
     /// is nothing to keep, so that the construct that wanted a statement
     /// fails instead.
-    pub(crate) fn item(&mut self, ctx: Ctx) -> PR<Out> {
+    pub(crate) fn item(&mut self, scope: Scope) -> Parsed<Item> {
         if self.at_eof() {
             return Err(());
         }
-        Ok(self.parse_or_keep(|p| if p.vhdl { p.vhdl_item(ctx) } else { p.sv_item(ctx) }))
+        Ok(self.parse_or_keep(|p| if p.vhdl { p.vhdl_item(scope) } else { p.sv_item(scope) }))
     }
 
     /// Parses one entry with `parse`. If `parse` fails or consumes nothing,
     /// rewinds, drops the warnings recorded during the attempt, and keeps
     /// the entry as written instead.
-    pub(crate) fn parse_or_keep(&mut self, parse: impl FnOnce(&mut Self) -> PR<Out>) -> Out {
+    pub(crate) fn parse_or_keep(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<Item>) -> Item {
         let start = self.pos;
         let skip = self.skip;
         let warnings = self.warnings.len();
@@ -677,7 +689,7 @@ impl<'a> P<'a> {
         self.warnings.truncate(warnings);
         self.warnings.push(format!("line {}: kept as written ({reason})", self.line_of(self.t[start].start)));
         self.furthest = self.furthest.max(furthest);
-        Out::Doc(self.fallback())
+        Item::Doc(self.fallback())
     }
 
     /// Whether the `ifdef groups opened in front of tokens `start + 1 ..
@@ -847,17 +859,17 @@ impl<'a> P<'a> {
     }
 
     /// The doc of an operand, which costs extra when broken.
-    pub(crate) fn operand(&mut self, e: E) -> DocId {
+    pub(crate) fn operand(&mut self, e: Expr) -> DocId {
         let d = self.edoc(e);
         self.d.keep_together(KEEP_TOGETHER, d)
     }
 
     /// Builds the doc of an expression. Chains of operators of one
     /// precedence wrap before an operator, filling lines.
-    pub(crate) fn edoc(&mut self, e: E) -> DocId {
+    pub(crate) fn edoc(&mut self, e: Expr) -> DocId {
         match e {
-            E::P(d, _) => d,
-            E::Un(op, inner) => {
+            Expr::Primary(d, _) => d,
+            Expr::Unary(op, inner) => {
                 // VHDL's word operators: `not a`. A repeated operator reads
                 // better spaced (`~ ~a`), and some must be spaced so they do
                 // not join into another operator (`- -a`, `~ &a`).
@@ -873,16 +885,16 @@ impl<'a> P<'a> {
                     self.d.cat(vec![op.doc, inner])
                 }
             }
-            E::Bin(..) => {
+            Expr::Binary(..) => {
                 let mut ops = Vec::new();
                 let mut cur = e;
                 let prec = match &cur {
-                    E::Bin(_, _, p, _) => *p,
+                    Expr::Binary(_, _, p, _) => *p,
                     _ => unreachable!(),
                 };
                 loop {
                     match cur {
-                        E::Bin(l, op, p, r) if p == prec => {
+                        Expr::Binary(l, op, p, r) if p == prec => {
                             ops.push((op, *r));
                             cur = *l;
                         }
@@ -919,8 +931,8 @@ impl<'a> P<'a> {
                 let rest = self.d.nest(self.cont, rest);
                 self.d.cat(vec![first, rest])
             }
-            E::Tern(c, q, a, colon, b) if matches!(*b, E::Tern(..)) => self.ternary_chain(*c, q, *a, colon, *b),
-            E::Tern(c, q, a, colon, b) => {
+            Expr::Ternary(c, q, a, colon, b) if matches!(*b, Expr::Ternary(..)) => self.ternary_chain(*c, q, *a, colon, *b),
+            Expr::Ternary(c, q, a, colon, b) => {
                 // Either on one line, or `?` and `:` each start a line.
                 let c = self.operand(*c);
                 let a = self.operand(*a);
@@ -939,7 +951,7 @@ impl<'a> P<'a> {
 
     /// `c1 ? a : c2 ? b : d`, a priority mux: either on one line, or each
     /// `: c ? x` and the final `: d` starts a line, aligned with `c1`.
-    fn ternary_chain(&mut self, c: E, q: DocId, a: E, colon: DocId, b: E) -> DocId {
+    fn ternary_chain(&mut self, c: Expr, q: DocId, a: Expr, colon: DocId, b: Expr) -> DocId {
         let first = self.ternary_arm(c, q, a);
         // Each later piece is a colon and what follows it: another arm, or
         // the final value.
@@ -948,7 +960,7 @@ impl<'a> P<'a> {
         let mut rest = b;
         loop {
             match rest {
-                E::Tern(c, q, a, next_colon, b) => {
+                Expr::Ternary(c, q, a, next_colon, b) => {
                     pieces.push((colon, self.ternary_arm(*c, q, *a)));
                     colon = next_colon;
                     rest = *b;
@@ -975,7 +987,7 @@ impl<'a> P<'a> {
     }
 
     /// `c ? x`, one arm of a ternary chain. `? x` may start a line.
-    fn ternary_arm(&mut self, c: E, q: DocId, a: E) -> DocId {
+    fn ternary_arm(&mut self, c: Expr, q: DocId, a: Expr) -> DocId {
         let c = self.operand(c);
         let a = self.operand(a);
         let before_q = self.space_or_break();

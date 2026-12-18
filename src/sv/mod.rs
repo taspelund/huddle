@@ -2,7 +2,7 @@
 //! describes the possible layouts. It decides nothing about line breaks
 //! except where a style rule demands one; the resolver chooses.
 
-use crate::build::{Ctx, E, Entry, ListItem, Out, P, PR, RowKind};
+use crate::build::{Builder, Entry, Expr, Item, ListItem, Parsed, RowKind, Scope};
 use crate::config::ListStyle;
 use crate::doc::DocId;
 use crate::token::{Kind, Token};
@@ -52,40 +52,40 @@ const UNARY: &[&str] = &["+", "-", "!", "~", "&", "~&", "|", "~|", "^", "~^", "^
 const ASSIGN_OPS: &[&str] =
     &["=", "<=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="];
 
-impl<'a> P<'a> {
+impl<'a> Builder<'a> {
     // --- Items and statements ---------------------------------------------
 
-    pub(crate) fn sv_item(&mut self, ctx: Ctx) -> PR<Out> {
+    pub(crate) fn sv_item(&mut self, scope: Scope) -> Parsed<Item> {
         let t = self.cur();
         if t.kind == Kind::Keyword {
             match t.text.as_str() {
-                "module" | "macromodule" | "interface" | "program" => return self.module().map(Out::Doc),
-                "package" => return self.package().map(Out::Doc),
-                "begin" | "fork" => return self.block(ctx).map(Out::Doc),
-                "class" => return self.class(Vec::new()).map(Out::Doc),
-                "generate" => return self.generate().map(Out::Doc),
-                "if" => return self.if_stmt(ctx).map(Out::Doc),
+                "module" | "macromodule" | "interface" | "program" => return self.module().map(Item::Doc),
+                "package" => return self.package().map(Item::Doc),
+                "begin" | "fork" => return self.block(scope).map(Item::Doc),
+                "class" => return self.class(Vec::new()).map(Item::Doc),
+                "generate" => return self.generate().map(Item::Doc),
+                "if" => return self.if_stmt(scope).map(Item::Doc),
                 "unique" | "unique0" | "priority" => {
-                    return if self.nth(1).is("if") { self.if_stmt(ctx) } else { self.case_stmt(ctx) }
-                        .map(Out::Doc);
+                    return if self.nth(1).is("if") { self.if_stmt(scope) } else { self.case_stmt(scope) }
+                        .map(Item::Doc);
                 }
-                "case" | "casex" | "casez" => return self.case_stmt(ctx).map(Out::Doc),
-                "for" => return self.for_stmt(ctx).map(Out::Doc),
-                "while" | "repeat" | "foreach" => return self.loop_stmt(ctx).map(Out::Doc),
+                "case" | "casex" | "casez" => return self.case_stmt(scope).map(Item::Doc),
+                "for" => return self.for_stmt(scope).map(Item::Doc),
+                "while" | "repeat" | "foreach" => return self.loop_stmt(scope).map(Item::Doc),
                 "forever" => {
                     let kw = self.bump();
-                    let body = self.body(ctx)?;
-                    return Ok(Out::Doc(self.d.cat(vec![kw, body])));
+                    let body = self.body(scope)?;
+                    return Ok(Item::Doc(self.d.cat(vec![kw, body])));
                 }
-                "do" => return self.do_while().map(Out::Doc),
+                "do" => return self.do_while().map(Item::Doc),
                 "always" | "always_comb" | "always_ff" | "always_latch" | "initial" | "final" => {
-                    return self.process().map(Out::Doc);
+                    return self.process().map(Item::Doc);
                 }
-                "assign" if ctx == Ctx::Module => return self.cont_assign(),
+                "assign" if scope == Scope::Module => return self.cont_assign(),
                 "parameter" | "localparam" => return self.param_decl(),
                 "typedef" => return self.typedef(),
-                "import" | "export" => return self.import().map(Out::Doc),
-                "function" | "task" => return self.subroutine(Vec::new()).map(Out::Doc),
+                "import" | "export" => return self.import().map(Item::Doc),
+                "function" | "task" => return self.subroutine(Vec::new()).map(Item::Doc),
                 "return" => {
                     let kw = self.bump();
                     let mut v = vec![kw];
@@ -95,20 +95,20 @@ impl<'a> P<'a> {
                         v.push(self.edoc(e));
                     }
                     v.push(self.expect(";")?);
-                    return Ok(Out::Doc(self.d.cat(v)));
+                    return Ok(Item::Doc(self.d.cat(v)));
                 }
                 "break" | "continue" => {
                     let kw = self.bump();
                     let semi = self.expect(";")?;
-                    return Ok(Out::Doc(self.d.cat(vec![kw, semi])));
+                    return Ok(Item::Doc(self.d.cat(vec![kw, semi])));
                 }
-                "super" | "this" | "void" | "new" if ctx == Ctx::Stmt => return self.expr_stmt(),
+                "super" | "this" | "void" | "new" if scope == Scope::Stmt => return self.expr_stmt(),
                 "disable" | "wait" if self.nth(1).is("fork") => {
                     let kw = self.bump();
                     let s = self.sp();
                     let f = self.bump();
                     let semi = self.expect(";")?;
-                    return Ok(Out::Doc(self.d.cat(vec![kw, s, f, semi])));
+                    return Ok(Item::Doc(self.d.cat(vec![kw, s, f, semi])));
                 }
                 "disable" => {
                     let kw = self.bump();
@@ -116,7 +116,7 @@ impl<'a> P<'a> {
                     let e = self.expr()?;
                     let e = self.edoc(e);
                     let semi = self.expect(";")?;
-                    return Ok(Out::Doc(self.d.cat(vec![kw, s, e, semi])));
+                    return Ok(Item::Doc(self.d.cat(vec![kw, s, e, semi])));
                 }
                 "wait" => {
                     let kw = self.bump();
@@ -125,8 +125,8 @@ impl<'a> P<'a> {
                     let e = self.expr()?;
                     let e = self.edoc(e);
                     let close = self.expect(")")?;
-                    let body = self.body_or_semi(ctx)?;
-                    return Ok(Out::Doc(self.d.cat(vec![kw, s, open, e, close, body])));
+                    let body = self.body_or_semi(scope)?;
+                    return Ok(Item::Doc(self.d.cat(vec![kw, s, open, e, close, body])));
                 }
                 _ => {}
             }
@@ -141,7 +141,7 @@ impl<'a> P<'a> {
                         quals.push(self.bump());
                         quals.push(self.sp());
                     }
-                    return if self.at("class") { self.class(quals) } else { self.subroutine(quals) }.map(Out::Doc);
+                    return if self.at("class") { self.class(quals) } else { self.subroutine(quals) }.map(Item::Doc);
                 }
             }
             if self.starts_decl() {
@@ -150,30 +150,30 @@ impl<'a> P<'a> {
             return Err(());
         }
         if t.is(";") {
-            return Ok(Out::Doc(self.bump()));
+            return Ok(Item::Doc(self.bump()));
         }
-        if (t.is("->") || t.is("->>")) && ctx == Ctx::Stmt {
+        if (t.is("->") || t.is("->>")) && scope == Scope::Stmt {
             let op = self.bump();
             let s = self.sp();
             let e = self.expr()?;
             let e = self.edoc(e);
             let semi = self.expect(";")?;
-            return Ok(Out::Doc(self.d.cat(vec![op, s, e, semi])));
+            return Ok(Item::Doc(self.d.cat(vec![op, s, e, semi])));
         }
         if t.is("@") || t.is("#") {
             let c = self.timing()?;
-            let body = self.body_or_semi(ctx)?;
-            return Ok(Out::Doc(self.d.cat(vec![c, body])));
+            let body = self.body_or_semi(scope)?;
+            return Ok(Item::Doc(self.d.cat(vec![c, body])));
         }
         if t.kind == Kind::Ident {
-            if ctx == Ctx::Module && self.looks_like_instance() {
-                return self.instance().map(Out::Doc);
+            if scope == Scope::Module && self.looks_like_instance() {
+                return self.instance().map(Item::Doc);
             }
             if self.looks_like_decl() {
                 return self.decl();
             }
         }
-        if ctx == Ctx::Stmt || t.kind == Kind::Macro || t.kind == Kind::SysIdent {
+        if scope == Scope::Stmt || t.kind == Kind::Macro || t.kind == Kind::SysIdent {
             return self.expr_stmt();
         }
         Err(())
@@ -248,7 +248,7 @@ impl<'a> P<'a> {
     }
 
     /// `begin [: label] ... end [: label]` or `fork ... join`.
-    fn block(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn block(&mut self, scope: Scope) -> Parsed<DocId> {
         let ends: &[&str] = if self.at("fork") { &["join", "join_any", "join_none"] } else { &["end"] };
         let mut head = vec![self.bump()];
         if self.at(":") {
@@ -257,7 +257,7 @@ impl<'a> P<'a> {
             head.push(self.sp());
             head.push(self.ident()?);
         }
-        let entries = self.entries_until(ctx, ends);
+        let entries = self.entries_until(scope, ends);
         let body = self.assemble(&entries);
         let end_kw = self.cur().text.clone();
         if !ends.contains(&end_kw.as_str()) {
@@ -272,7 +272,7 @@ impl<'a> P<'a> {
         Ok(self.d.cat(vec![head, nested, b, end, label]))
     }
 
-    fn end_label(&mut self) -> PR<DocId> {
+    fn end_label(&mut self) -> Parsed<DocId> {
         if self.at(":") {
             let s = self.sp();
             let c = self.bump();
@@ -287,15 +287,15 @@ impl<'a> P<'a> {
     /// The body of `if`, `for`, `always`, ...: a block on the same line, or
     /// another statement on the same line if it fits on one line,
     /// otherwise on the next line.
-    fn body(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn body(&mut self, scope: Scope) -> Parsed<DocId> {
         let s = self.sp();
         if self.at("begin") || self.at("fork") {
-            let b = self.block(ctx)?;
+            let b = self.block(scope)?;
             return Ok(self.d.cat(vec![s, b]));
         }
-        let stmt = match self.item(ctx)? {
-            Out::Doc(d) => d,
-            Out::Row(_, cells) => self.join_row(&cells),
+        let stmt = match self.item(scope)? {
+            Item::Doc(d) => d,
+            Item::Row(_, cells) => self.join_row(&cells),
         };
         let same = self.d.cat(vec![s, stmt]);
         let same = self.d.flat(same);
@@ -305,11 +305,11 @@ impl<'a> P<'a> {
         Ok(self.d.alt(same, next))
     }
 
-    fn body_or_semi(&mut self, ctx: Ctx) -> PR<DocId> {
-        if self.at(";") { Ok(self.bump()) } else { self.body(ctx) }
+    fn body_or_semi(&mut self, scope: Scope) -> Parsed<DocId> {
+        if self.at(";") { Ok(self.bump()) } else { self.body(scope) }
     }
 
-    fn paren_expr(&mut self) -> PR<DocId> {
+    fn paren_expr(&mut self) -> Parsed<DocId> {
         let open = self.expect("(")?;
         let e = self.expr()?;
         let e = self.edoc(e);
@@ -317,7 +317,7 @@ impl<'a> P<'a> {
         Ok(self.d.cat(vec![open, e, close]))
     }
 
-    fn if_stmt(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn if_stmt(&mut self, scope: Scope) -> Parsed<DocId> {
         let mut v = Vec::new();
         if self.at_any(&["unique", "unique0", "priority"]) {
             v.push(self.bump());
@@ -327,22 +327,22 @@ impl<'a> P<'a> {
         v.push(self.sp());
         v.push(self.paren_expr()?);
         let then_block = self.at("begin");
-        v.push(self.body(ctx)?);
+        v.push(self.body(scope)?);
         if self.at("else") {
             let ends_line = self.t[self.pos - 1].trailing.is_empty();
             v.push(if then_block && ends_line { self.sp() } else { self.d.brk() });
             v.push(self.bump());
             if self.at("if") {
                 v.push(self.sp());
-                v.push(self.if_stmt(ctx)?);
+                v.push(self.if_stmt(scope)?);
             } else {
-                v.push(self.body(ctx)?);
+                v.push(self.body(scope)?);
             }
         }
         Ok(self.d.cat(v))
     }
 
-    fn case_stmt(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn case_stmt(&mut self, scope: Scope) -> Parsed<DocId> {
         let mut head = Vec::new();
         if self.at_any(&["unique", "unique0", "priority"]) {
             head.push(self.bump());
@@ -361,7 +361,7 @@ impl<'a> P<'a> {
         let mut entries = Vec::new();
         while !self.at_eof() && !self.at("endcase") {
             let first = self.begin_item();
-            let out = self.parse_or_keep(|p| p.case_item(ctx));
+            let out = self.parse_or_keep(|p| p.case_item(scope));
             entries.push(Entry { first, out });
         }
         let body = self.assemble(&entries);
@@ -373,7 +373,7 @@ impl<'a> P<'a> {
         Ok(self.d.cat(vec![head, nested, b, end]))
     }
 
-    fn case_item(&mut self, ctx: Ctx) -> PR<Out> {
+    fn case_item(&mut self, scope: Scope) -> Parsed<Item> {
         let mut label = Vec::new();
         if self.at("default") {
             label.push(self.bump());
@@ -405,39 +405,39 @@ impl<'a> P<'a> {
         }
         let label = self.d.cat(label);
         if self.at("begin") {
-            let b = self.block(ctx)?;
+            let b = self.block(scope)?;
             let s = self.sp();
-            return Ok(Out::Doc(self.d.cat(vec![label, s, b])));
+            return Ok(Item::Doc(self.d.cat(vec![label, s, b])));
         }
         if self.at(";") {
             // An empty statement (`default: ;`) has nothing to line up with
             // the statements of other items, so it is not padded.
             let s = self.sp();
             let semi = self.bump();
-            return Ok(Out::Doc(self.d.cat(vec![label, s, semi])));
+            return Ok(Item::Doc(self.d.cat(vec![label, s, semi])));
         }
         if !self.t[self.pos - 1].trailing.is_empty() {
             // A line comment after the colon ends the label's line, so the
             // statement goes on the next line, one level deeper.
-            let stmt = match self.item(ctx)? {
-                Out::Doc(d) => d,
-                Out::Row(_, cells) => self.join_row(&cells),
+            let stmt = match self.item(scope)? {
+                Item::Doc(d) => d,
+                Item::Row(_, cells) => self.join_row(&cells),
             };
             let b = self.d.brk();
             let inner = self.d.cat(vec![b, stmt]);
             let nested = self.nest_block(inner);
-            return Ok(Out::Doc(self.d.cat(vec![label, nested])));
+            return Ok(Item::Doc(self.d.cat(vec![label, nested])));
         }
-        let stmt = match self.item(ctx)? {
+        let stmt = match self.item(scope)? {
             // `x: a = b;` aligns at the label and at `=`.
-            Out::Row(RowKind::Assign, cells) => return Ok(Out::Row(RowKind::Case, vec![Some(label), cells[0], cells[1]])),
-            Out::Doc(d) => d,
-            Out::Row(_, cells) => self.join_row(&cells),
+            Item::Row(RowKind::Assign, cells) => return Ok(Item::Row(RowKind::Case, vec![Some(label), cells[0], cells[1]])),
+            Item::Doc(d) => d,
+            Item::Row(_, cells) => self.join_row(&cells),
         };
-        Ok(Out::Row(RowKind::Case, vec![Some(label), Some(stmt)]))
+        Ok(Item::Row(RowKind::Case, vec![Some(label), Some(stmt)]))
     }
 
-    fn for_stmt(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn for_stmt(&mut self, scope: Scope) -> Parsed<DocId> {
         let kw = self.bump();
         let s = self.sp();
         let open = self.expect("(")?;
@@ -462,12 +462,12 @@ impl<'a> P<'a> {
             v.push(self.assign_list(")")?);
         }
         v.push(self.expect(")")?);
-        v.push(self.body(ctx)?);
+        v.push(self.body(scope)?);
         Ok(self.d.cat(v))
     }
 
     /// `a = 1, b++` inside `for (...)`.
-    fn assign_list(&mut self, end: &str) -> PR<DocId> {
+    fn assign_list(&mut self, end: &str) -> Parsed<DocId> {
         let mut v = Vec::new();
         while !self.at(end) {
             let lhs = self.unary()?;
@@ -491,18 +491,18 @@ impl<'a> P<'a> {
         Ok(self.d.cat(v))
     }
 
-    fn loop_stmt(&mut self, ctx: Ctx) -> PR<DocId> {
+    fn loop_stmt(&mut self, scope: Scope) -> Parsed<DocId> {
         let kw = self.bump();
         let s = self.sp();
         let cond = self.paren_expr()?;
-        let body = self.body(ctx)?;
+        let body = self.body(scope)?;
         Ok(self.d.cat(vec![kw, s, cond, body]))
     }
 
-    fn do_while(&mut self) -> PR<DocId> {
+    fn do_while(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let block = self.at("begin");
-        let body = self.body(Ctx::Stmt)?;
+        let body = self.body(Scope::Stmt)?;
         let sep = if block { self.sp() } else { self.d.brk() };
         let w = self.expect("while")?;
         let s = self.sp();
@@ -512,7 +512,7 @@ impl<'a> P<'a> {
     }
 
     /// `@(...)`, `@*`, `@name`, `#delay`.
-    fn timing(&mut self) -> PR<DocId> {
+    fn timing(&mut self) -> Parsed<DocId> {
         if self.at("#") {
             let h = self.bump();
             let v = if self.at("(") { self.paren_expr()? } else { self.primary()? };
@@ -562,19 +562,19 @@ impl<'a> P<'a> {
         Ok(self.d.cat(v))
     }
 
-    fn process(&mut self) -> PR<DocId> {
+    fn process(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.bump()];
         if self.at("@") || self.at("#") {
             v.push(self.sp());
             v.push(self.timing()?);
         }
-        v.push(self.body(Ctx::Stmt)?);
+        v.push(self.body(Scope::Stmt)?);
         Ok(self.d.cat(v))
     }
 
-    fn generate(&mut self) -> PR<DocId> {
+    fn generate(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
-        let entries = self.entries_until(Ctx::Module, &["endgenerate"]);
+        let entries = self.entries_until(Scope::Module, &["endgenerate"]);
         let body = self.assemble(&entries);
         let (inner, end) = self.expect_close("endgenerate")?;
         let inner = self.d.cat(vec![body, inner]);
@@ -584,7 +584,7 @@ impl<'a> P<'a> {
     }
 
     /// `lhs = rhs;` with the right side on the same line or the next one.
-    fn rhs(&mut self, op: DocId) -> PR<DocId> {
+    fn rhs(&mut self, op: DocId) -> Parsed<DocId> {
         let start = self.pos;
         let mut pre = Vec::new();
         if self.at("#") || self.at("@") {
@@ -598,7 +598,7 @@ impl<'a> P<'a> {
         Ok(self.after_op(op, rhs, start))
     }
 
-    fn expr_stmt(&mut self) -> PR<Out> {
+    fn expr_stmt(&mut self) -> Parsed<Item> {
         let start = self.pos;
         let lhs = self.unary()?;
         let lhs = self.edoc(lhs);
@@ -607,7 +607,7 @@ impl<'a> P<'a> {
             let rhs = self.rhs(op)?;
             let semi = self.expect(";")?;
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Out::Row(RowKind::Assign, vec![Some(lhs), Some(rest)]));
+            return Ok(Item::Row(RowKind::Assign, vec![Some(lhs), Some(rest)]));
         }
         let mut v = vec![lhs];
         if self.at("++") || self.at("--") {
@@ -626,10 +626,10 @@ impl<'a> P<'a> {
         } else {
             return Err(());
         }
-        Ok(Out::Doc(self.d.cat(v)))
+        Ok(Item::Doc(self.d.cat(v)))
     }
 
-    fn cont_assign(&mut self) -> PR<Out> {
+    fn cont_assign(&mut self) -> Parsed<Item> {
         let mut kw = self.bump();
         if self.at("#") {
             let s = self.sp();
@@ -655,7 +655,7 @@ impl<'a> P<'a> {
         if assigns.len() == 1 {
             let (lhs, rhs) = assigns[0];
             let rest = self.d.cat(vec![rhs, semi]);
-            return Ok(Out::Row(RowKind::ContAssign, vec![Some(kw), Some(lhs), Some(rest)]));
+            return Ok(Item::Row(RowKind::ContAssign, vec![Some(kw), Some(lhs), Some(rest)]));
         }
         let mut v = vec![kw];
         let mut inner = Vec::new();
@@ -667,14 +667,14 @@ impl<'a> P<'a> {
         inner.push(semi);
         let inner = self.d.cat(inner);
         v.push(self.d.nest(self.cont, inner));
-        Ok(Out::Doc(self.d.cat(v)))
+        Ok(Item::Doc(self.d.cat(v)))
     }
 
     // --- Declarations -----------------------------------------------------
 
     /// Type keywords, a user type, signing, and packed dimensions, as one
     /// cell (`logic [7:0]`), so that names line up after the longest type.
-    fn type_cell(&mut self) -> PR<Option<DocId>> {
+    fn type_cell(&mut self) -> Parsed<Option<DocId>> {
         let (ty, dims) = self.data_type()?;
         Ok(match (ty, dims) {
             (Some(t), Some(d)) => {
@@ -687,7 +687,7 @@ impl<'a> P<'a> {
 
     /// Type keywords, a user type, signing, and packed dimensions. Returns
     /// (type, dims).
-    fn data_type(&mut self) -> PR<(Option<DocId>, Option<DocId>)> {
+    fn data_type(&mut self) -> Parsed<(Option<DocId>, Option<DocId>)> {
         let mut ty = Vec::new();
         loop {
             let t = self.cur();
@@ -741,7 +741,7 @@ impl<'a> P<'a> {
         self.t[i].kind == Kind::Ident
     }
 
-    fn dims(&mut self) -> PR<Option<DocId>> {
+    fn dims(&mut self) -> Parsed<Option<DocId>> {
         let mut v = Vec::new();
         while self.at("[") {
             v.push(self.select()?);
@@ -749,7 +749,7 @@ impl<'a> P<'a> {
         Ok(if v.is_empty() { None } else { Some(self.d.cat(v)) })
     }
 
-    fn enum_type(&mut self) -> PR<DocId> {
+    fn enum_type(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let mut head = vec![kw];
         let (ty, dims) = self.data_type()?;
@@ -785,7 +785,7 @@ impl<'a> P<'a> {
         self.list(open, items, "}", ListStyle::Auto, false)
     }
 
-    fn struct_type(&mut self) -> PR<DocId> {
+    fn struct_type(&mut self) -> Parsed<DocId> {
         let mut head = vec![self.bump()];
         while self.at_any(&["packed", "signed", "unsigned", "tagged"]) {
             head.push(self.sp());
@@ -793,7 +793,7 @@ impl<'a> P<'a> {
         }
         head.push(self.sp());
         head.push(self.expect("{")?);
-        let entries = self.entries_until(Ctx::Stmt, &["}"]);
+        let entries = self.entries_until(Scope::Stmt, &["}"]);
         let body = self.assemble(&entries);
         let (inner, close) = self.expect_close("}")?;
         let inner = self.d.cat(vec![body, inner]);
@@ -805,7 +805,7 @@ impl<'a> P<'a> {
 
     /// One declarator: name, unpacked dimensions, optional `= value`.
     /// Returns (name cell, value cell).
-    fn declarator(&mut self) -> PR<(DocId, Option<DocId>)> {
+    fn declarator(&mut self) -> Parsed<(DocId, Option<DocId>)> {
         let name = self.ident()?;
         let mut v = vec![name];
         if let Some(d) = self.dims()? {
@@ -821,7 +821,7 @@ impl<'a> P<'a> {
         Ok((name, None))
     }
 
-    fn decl(&mut self) -> PR<Out> {
+    fn decl(&mut self) -> Parsed<Item> {
         let dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
         let ty = self.type_cell()?;
         let mut decls = Vec::new();
@@ -862,10 +862,10 @@ impl<'a> P<'a> {
             v.push(semi);
             cells.push(Some(self.d.cat(v)));
         }
-        Ok(Out::Row(RowKind::Decl, cells))
+        Ok(Item::Row(RowKind::Decl, cells))
     }
 
-    fn param_decl(&mut self) -> PR<Out> {
+    fn param_decl(&mut self) -> Parsed<Item> {
         let kw = self.bump();
         let mut cells = vec![Some(kw)];
         let ty = if self.at("type") { Some(self.bump()) } else { self.type_cell()? };
@@ -884,7 +884,7 @@ impl<'a> P<'a> {
             let (name, value, _) = decls[0];
             cells.push(Some(name));
             cells.push(Some(self.d.cat(vec![value.unwrap(), semi])));
-            return Ok(Out::Row(RowKind::Param, cells));
+            return Ok(Item::Row(RowKind::Param, cells));
         }
         let mut v = Vec::new();
         for (k, (name, value, comma)) in decls.into_iter().enumerate() {
@@ -902,10 +902,10 @@ impl<'a> P<'a> {
         }
         v.push(semi);
         cells.push(Some(self.d.cat(v)));
-        Ok(Out::Row(RowKind::Param, cells))
+        Ok(Item::Row(RowKind::Param, cells))
     }
 
-    fn typedef(&mut self) -> PR<Out> {
+    fn typedef(&mut self) -> Parsed<Item> {
         let kw = self.bump();
         if self.at("class") || self.at("interface") {
             let c = self.bump();
@@ -913,7 +913,7 @@ impl<'a> P<'a> {
             let s2 = self.sp();
             let name = self.ident()?;
             let semi = self.expect(";")?;
-            return Ok(Out::Doc(self.d.cat(vec![kw, s1, c, s2, name, semi])));
+            return Ok(Item::Doc(self.d.cat(vec![kw, s1, c, s2, name, semi])));
         }
         let ty = self.type_cell()?;
         let name = self.ident()?;
@@ -924,10 +924,10 @@ impl<'a> P<'a> {
         }
         n.push(self.expect(";")?);
         let name = self.d.cat(n);
-        Ok(Out::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
+        Ok(Item::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
     }
 
-    fn import(&mut self) -> PR<DocId> {
+    fn import(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let mut v = vec![kw, self.d.text(" ")];
         loop {
@@ -952,7 +952,7 @@ impl<'a> P<'a> {
     }
 
     /// An ANSI port or a subroutine argument: direction, type, dims, name.
-    fn port_item(&mut self, end: &str) -> PR<ListItem> {
+    fn port_item(&mut self, end: &str) -> Parsed<ListItem> {
         let first = self.begin_item();
         let dir = if self.at_any(DIRECTIONS) { Some(self.bump()) } else { None };
         let ty = self.type_cell()?;
@@ -971,7 +971,7 @@ impl<'a> P<'a> {
 
     /// Appends the separating comma to the last cell, or checks that the
     /// list ends here.
-    fn list_comma(&mut self, cells: &mut [Option<DocId>], end: &str) -> PR<()> {
+    fn list_comma(&mut self, cells: &mut [Option<DocId>], end: &str) -> Parsed<()> {
         if self.at(",") {
             let c = self.bump();
             let last = cells.last_mut().unwrap();
@@ -987,7 +987,7 @@ impl<'a> P<'a> {
         }
     }
 
-    fn param_item(&mut self) -> PR<ListItem> {
+    fn param_item(&mut self) -> Parsed<ListItem> {
         let first = self.begin_item();
         let kw = if self.at("parameter") || self.at("localparam") { Some(self.bump()) } else { None };
         let ty = if self.at("type") { Some(self.bump()) } else { self.type_cell()? };
@@ -1000,7 +1000,7 @@ impl<'a> P<'a> {
         Ok(ListItem { first, cells, tight: false })
     }
 
-    fn module(&mut self) -> PR<DocId> {
+    fn module(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let end_kw = match self.t[self.pos - 1].text.as_str() {
             "interface" => "endinterface",
@@ -1049,7 +1049,7 @@ impl<'a> P<'a> {
             head.push(self.list(open, items, ")", style, true)?);
         }
         head.push(self.expect(";")?);
-        let entries = self.entries_until(Ctx::Module, &[end_kw]);
+        let entries = self.entries_until(Scope::Module, &[end_kw]);
         let (nested, end) = self.unit_body(&entries, end_kw)?;
         let label = self.end_label()?;
         let b = self.d.brk();
@@ -1057,19 +1057,19 @@ impl<'a> P<'a> {
         Ok(self.d.cat(vec![head, nested, b, end, label]))
     }
 
-    fn package(&mut self) -> PR<DocId> {
+    fn package(&mut self) -> Parsed<DocId> {
         let kw = self.bump();
         let s = self.sp();
         let name = self.ident()?;
         let semi = self.expect(";")?;
-        let entries = self.entries_until(Ctx::Module, &["endpackage"]);
+        let entries = self.entries_until(Scope::Module, &["endpackage"]);
         let (nested, end) = self.unit_body(&entries, "endpackage")?;
         let label = self.end_label()?;
         let b = self.d.brk();
         Ok(self.d.cat(vec![kw, s, name, semi, nested, b, end, label]))
     }
 
-    fn subroutine(&mut self, quals: Vec<DocId>) -> PR<DocId> {
+    fn subroutine(&mut self, quals: Vec<DocId>) -> Parsed<DocId> {
         let proto = (0..self.pos).rev().take_while(|&i| METHOD_QUALIFIERS.contains(&self.t[i].text.as_str()))
             .any(|i| self.t[i].is("pure") || self.t[i].is("extern"));
         let kw = self.bump();
@@ -1109,7 +1109,7 @@ impl<'a> P<'a> {
         if proto {
             return Ok(self.d.cat(head));
         }
-        let entries = self.entries_until(Ctx::Stmt, &[end_kw]);
+        let entries = self.entries_until(Scope::Stmt, &[end_kw]);
         let body = self.assemble(&entries);
         let (inner, end) = self.expect_close(end_kw)?;
         let label = self.end_label()?;
@@ -1120,12 +1120,12 @@ impl<'a> P<'a> {
         Ok(self.d.cat(vec![head, nested, b, end, label]))
     }
 
-    fn method_name(&mut self) -> PR<DocId> {
+    fn method_name(&mut self) -> Parsed<DocId> {
         if self.at("new") { Ok(self.bump()) } else { self.ident() }
     }
 
     /// `[virtual] class name [#(...)] [extends base [#(...)] [(args)]];`
-    fn class(&mut self, quals: Vec<DocId>) -> PR<DocId> {
+    fn class(&mut self, quals: Vec<DocId>) -> Parsed<DocId> {
         let mut head = quals;
         head.push(self.expect("class")?);
         head.push(self.sp());
@@ -1165,7 +1165,7 @@ impl<'a> P<'a> {
             }
         }
         head.push(self.expect(";")?);
-        let entries = self.entries_until(Ctx::Module, &["endclass"]);
+        let entries = self.entries_until(Scope::Module, &["endclass"]);
         let (nested, end) = self.unit_body(&entries, "endclass")?;
         let label = self.end_label()?;
         let b = self.d.brk();
@@ -1175,7 +1175,7 @@ impl<'a> P<'a> {
 
     /// `(` and named (`.a(x)`, `.a`, `.*`) or positional connections up to
     /// `end`. Returns the opening token and the items.
-    fn conn_items(&mut self, end: &str) -> PR<(DocId, Vec<ListItem>)> {
+    fn conn_items(&mut self, end: &str) -> Parsed<(DocId, Vec<ListItem>)> {
         let open = self.expect("(")?;
         let mut items = Vec::new();
         while !self.at(end) && !self.at_eof() {
@@ -1219,7 +1219,7 @@ impl<'a> P<'a> {
         Ok((open, items))
     }
 
-    fn instance(&mut self) -> PR<DocId> {
+    fn instance(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.ident()?];
         if self.at("#") {
             let h = self.bump();
@@ -1252,19 +1252,19 @@ impl<'a> P<'a> {
 
     // --- Expressions ------------------------------------------------------
 
-    fn expr(&mut self) -> PR<E> {
+    fn expr(&mut self) -> Parsed<Expr> {
         let c = self.binary(1)?;
         if self.at("?") {
             let q = self.bump();
             let a = self.expr()?;
             let colon = self.expect(":")?;
             let b = self.expr()?;
-            return Ok(E::Tern(Box::new(c), q, Box::new(a), colon, Box::new(b)));
+            return Ok(Expr::Ternary(Box::new(c), q, Box::new(a), colon, Box::new(b)));
         }
         Ok(c)
     }
 
-    fn binary(&mut self, min: u8) -> PR<E> {
+    fn binary(&mut self, min: u8) -> Parsed<Expr> {
         let mut lhs = self.unary()?;
         while let Some(p) = bin_prec(self.cur()) {
             if p < min {
@@ -1276,23 +1276,23 @@ impl<'a> P<'a> {
             } else {
                 self.binary(p + 1)?
             };
-            lhs = E::Bin(Box::new(lhs), op, p, Box::new(rhs));
+            lhs = Expr::Binary(Box::new(lhs), op, p, Box::new(rhs));
         }
         Ok(lhs)
     }
 
-    fn unary(&mut self) -> PR<E> {
+    fn unary(&mut self) -> Parsed<Expr> {
         if self.cur().kind == Kind::Op && UNARY.contains(&self.cur().text.as_str()) {
             let op = self.op();
             let e = self.unary()?;
-            return Ok(E::Un(op, Box::new(e)));
+            return Ok(Expr::Unary(op, Box::new(e)));
         }
         let c = self.first_printed_char(self.pos);
         let p = self.postfix()?;
-        Ok(E::P(p, c))
+        Ok(Expr::Primary(p, c))
     }
 
-    fn postfix(&mut self) -> PR<DocId> {
+    fn postfix(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.primary()?];
         loop {
             if self.at("[") {
@@ -1311,7 +1311,7 @@ impl<'a> P<'a> {
         Ok(self.d.cat(v))
     }
 
-    fn select(&mut self) -> PR<DocId> {
+    fn select(&mut self) -> Parsed<DocId> {
         if !self.cfg.spaces_in_index_arithmetic {
             self.in_index += 1;
         }
@@ -1322,7 +1322,7 @@ impl<'a> P<'a> {
         r
     }
 
-    fn select_inner(&mut self) -> PR<DocId> {
+    fn select_inner(&mut self) -> Parsed<DocId> {
         let open = self.expect("[")?;
         if self.at("]") {
             let close = self.bump();
@@ -1347,12 +1347,12 @@ impl<'a> P<'a> {
     }
 
     /// Call arguments, positional or named (`.a(x)`).
-    fn call_args(&mut self) -> PR<DocId> {
+    fn call_args(&mut self) -> Parsed<DocId> {
         let (open, items) = self.conn_items(")")?;
         self.list(open, items, ")", ListStyle::Auto, true)
     }
 
-    fn primary(&mut self) -> PR<DocId> {
+    fn primary(&mut self) -> Parsed<DocId> {
         let t = self.cur();
         match t.kind {
             Kind::Number if self.nth(1).is("'") && self.nth(2).is("(") => {
@@ -1426,7 +1426,7 @@ impl<'a> P<'a> {
     }
 
     /// `{a, b}` or `{n{a, b}}`.
-    fn concat(&mut self) -> PR<DocId> {
+    fn concat(&mut self) -> Parsed<DocId> {
         let open = self.bump();
         if self.at("<<") || self.at(">>") {
             return Err(());
@@ -1458,7 +1458,7 @@ impl<'a> P<'a> {
     }
 
     /// `'{a, b}` or `'{key: value, default: 0}`.
-    fn pattern(&mut self) -> PR<DocId> {
+    fn pattern(&mut self) -> Parsed<DocId> {
         let open = self.bump();
         let mut items = Vec::new();
         while !self.at("}") && !self.at_eof() {
