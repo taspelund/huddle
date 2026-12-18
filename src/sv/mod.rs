@@ -1759,7 +1759,12 @@ pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
             let dpi = i >= k && toks[i - k].kind == Kind::Str && matches!(back(k + 1), "import" | "export");
             !(qualified_proto || dpi)
         }
-        "class" | "interface" => prev != "typedef" && prev != "virtual",
+        // `typedef class c;` and `typedef interface class c;` declare a
+        // class ahead of its body. `virtual class` has a body.
+        "class" => !(prev == "typedef" || (prev == "interface" && i >= 2 && toks[i - 2].is("typedef"))),
+        // `virtual interface` is a type. In `interface class`, `class`
+        // opens the block.
+        "interface" => !(prev == "typedef" || prev == "virtual" || toks[i + 1].is("class")),
         // `default clocking cb;` names a clocking block declared elsewhere.
         "clocking" => !(toks[i + 1].kind == Kind::Ident && toks[i + 2].is(";")),
         "property" | "sequence" => !matches!(prev, "assert" | "assume" | "cover" | "restrict" | "expect"),
