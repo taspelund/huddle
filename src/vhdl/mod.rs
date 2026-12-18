@@ -1037,7 +1037,7 @@ impl<'a> P<'a> {
             if p < min {
                 break;
             }
-            let op = self.bump();
+            let op = self.op();
             let rhs = self.vbinary(p + 1)?;
             lhs = E::Bin(Box::new(lhs), op, p, Box::new(rhs));
         }
@@ -1050,13 +1050,12 @@ impl<'a> P<'a> {
         if matches!(w.as_str(), "not" | "abs" | "??" | "+" | "-")
             || (t.kind == Kind::Keyword && matches!(w.as_str(), "and" | "or" | "nand" | "nor" | "xor" | "xnor"))
         {
-            let c = w.chars().next().unwrap();
-            let op = self.bump();
+            let op = self.op();
             // Signs bind looser than `*`; a unary operand is enough here.
             let e = if matches!(w.as_str(), "+" | "-") { self.vbinary(5)? } else { self.vunary()? };
-            return Ok(E::Un(op, c, Box::new(e)));
+            return Ok(E::Un(op, Box::new(e)));
         }
-        let c = t.text.chars().next().unwrap_or(' ');
+        let c = self.first_printed_char(self.pos);
         Ok(E::P(self.vprimary()?, c))
     }
 

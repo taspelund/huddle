@@ -133,6 +133,15 @@ const VHDL_OPS: &[&str] = &[
     "?", "@", "^",
 ];
 
+/// Whether `left` printed directly before `right` would lex as one longer
+/// operator, or as the start of a comment. The printer then needs a space
+/// between them: `- -a`, not `--a`.
+pub fn would_join(left: char, right: char, vhdl: bool) -> bool {
+    let pair: String = [left, right].into_iter().collect();
+    let (ops, line_comment) = if vhdl { (VHDL_OPS, "--") } else { (OPS, "//") };
+    pair == line_comment || pair == "/*" || ops.iter().any(|op| op.starts_with(&pair))
+}
+
 fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_'
 }

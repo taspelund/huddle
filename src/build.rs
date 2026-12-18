@@ -4,6 +4,7 @@
 
 use crate::config::{Config, KeywordCase, ListStyle};
 use crate::doc::{Doc, DocId, SENTINEL};
+use crate::lexer::would_join;
 use crate::Lang;
 use crate::token::{Comment, Kind, Token};
 
@@ -98,18 +99,31 @@ pub(crate) struct ListItem {
     pub(crate) tight: bool,
 }
 
+/// An operator token, with what the printer needs to know to put it next
+/// to its operands without a space.
+pub(crate) struct Op {
+    pub(crate) doc: DocId,
+    /// The first character printed for the operator: a leading comment's,
+    /// if it has one.
+    pub(crate) first: char,
+    /// The last character of the operator itself.
+    pub(crate) last: char,
+}
+
 pub(crate) enum E {
-    /// A primary, with the first character of its text.
+    /// A primary, with the first character printed for it.
     P(DocId, char),
-    Un(DocId, char, Box<E>),
-    Bin(Box<E>, DocId, u8, Box<E>),
+    Un(Op, Box<E>),
+    Bin(Box<E>, Op, u8, Box<E>),
     Tern(Box<E>, DocId, Box<E>, DocId, Box<E>),
 }
 
 impl E {
+    /// The first character printed for the expression.
     pub(crate) fn first_char(&self) -> char {
         match self {
-            E::P(_, c) | E::Un(_, c, _) => *c,
+            E::P(_, c) => *c,
+            E::Un(op, _) => op.first,
             E::Bin(l, ..) | E::Tern(l, ..) => l.first_char(),
         }
     }
@@ -634,6 +648,21 @@ impl<'a> P<'a> {
         Ok(out)
     }
 
+    /// Consumes an operator token.
+    pub(crate) fn op(&mut self) -> Op {
+        let first = self.first_printed_char(self.pos);
+        let last = self.cur().text.chars().last().unwrap_or(' ');
+        Op { doc: self.bump(), first, last }
+    }
+
+    /// The first character printed for token `i`: its first leading
+    /// comment's, if it has one.
+    pub(crate) fn first_printed_char(&self, i: usize) -> char {
+        let t = &self.t[i];
+        let text = t.leading.first().map_or(t.text.as_str(), |c| c.lines[0].1.as_str());
+        text.chars().next().unwrap_or(' ')
+    }
+
     pub(crate) fn line_of(&self, offset: usize) -> usize {
         self.src[..offset].matches('\n').count() + 1
     }
@@ -752,16 +781,20 @@ impl<'a> P<'a> {
     pub(crate) fn edoc(&mut self, e: E) -> DocId {
         match e {
             E::P(d, _) => d,
-            E::Un(op, c, inner) => {
-                // `- -a`, and VHDL's word operators: `not a`.
-                let space = c.is_ascii_alphabetic()
-                    || (matches!(c, '+' | '-' | '&' | '|' | '^' | '~') && inner.first_char() == c);
+            E::Un(op, inner) => {
+                // VHDL's word operators: `not a`. A repeated operator reads
+                // better spaced (`~ ~a`), and some must be spaced so they do
+                // not join into another operator (`- -a`, `~ &a`).
+                let next = inner.first_char();
+                let space = op.last.is_ascii_alphabetic()
+                    || (matches!(op.last, '+' | '-' | '&' | '|' | '^' | '~') && next == op.last)
+                    || would_join(op.last, next, self.vhdl);
                 let inner = self.edoc(*inner);
                 if space {
                     let s = self.sp();
-                    self.d.cat(vec![op, s, inner])
+                    self.d.cat(vec![op.doc, s, inner])
                 } else {
-                    self.d.cat(vec![op, inner])
+                    self.d.cat(vec![op.doc, inner])
                 }
             }
             E::Bin(..) => {
@@ -788,7 +821,11 @@ impl<'a> P<'a> {
                 if self.in_index > 0 && prec >= 11 {
                     let mut v = vec![first];
                     for (op, r) in ops {
-                        v.push(op);
+                        v.push(op.doc);
+                        // `v[a - -1]` cannot be written `v[a--1]`.
+                        if would_join(op.last, r.first_char(), self.vhdl) {
+                            v.push(self.sp());
+                        }
                         v.push(self.edoc(r));
                     }
                     return self.d.cat(v);
@@ -798,7 +835,7 @@ impl<'a> P<'a> {
                     let s = self.sp();
                     let b = self.d.brk();
                     rest.push(self.d.alt(s, b));
-                    rest.push(op);
+                    rest.push(op.doc);
                     rest.push(self.sp());
                     rest.push(self.operand(r));
                 }

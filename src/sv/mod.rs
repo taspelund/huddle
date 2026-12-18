@@ -1279,7 +1279,7 @@ impl<'a> P<'a> {
             if p < min {
                 break;
             }
-            let op = self.bump();
+            let op = self.op();
             let rhs = if self.t[self.pos - 1].is("inside") || self.t[self.pos - 1].is("dist") {
                 self.unary()?
             } else {
@@ -1292,12 +1292,11 @@ impl<'a> P<'a> {
 
     fn unary(&mut self) -> PR<E> {
         if self.cur().kind == Kind::Op && UNARY.contains(&self.cur().text.as_str()) {
-            let c = self.cur().text.chars().next().unwrap();
-            let op = self.bump();
+            let op = self.op();
             let e = self.unary()?;
-            return Ok(E::Un(op, c, Box::new(e)));
+            return Ok(E::Un(op, Box::new(e)));
         }
-        let c = self.cur().text.chars().next().unwrap_or(' ');
+        let c = self.first_printed_char(self.pos);
         let p = self.postfix()?;
         Ok(E::P(p, c))
     }
