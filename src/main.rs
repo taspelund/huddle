@@ -109,7 +109,7 @@ fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
         if cli.check {
             println!("{name}");
         } else {
-            std::fs::write(path, &out.text).with_context(|| format!("writing {name}"))?;
+            write_in_place(path, &out.text).with_context(|| format!("writing {name}"))?;
         }
         Ok(Outcome::Changed)
     })();
@@ -121,6 +121,24 @@ fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
 
 /// Files to format: named files always, files under directories unless
 /// ignored by git or excluded by their config.
+/// Replaces the contents of the file at `path` by writing a temporary file
+/// next to it and renaming it over the original, so that an interrupted
+/// run never leaves a half-written file. A symlink is followed, not
+/// replaced, and the file keeps its permissions.
+fn write_in_place(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = std::fs::canonicalize(path)?;
+    let permissions = std::fs::metadata(&path)?.permissions();
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{file_name}.{}.hdlfmt-tmp", std::process::id()));
+    let written = std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::set_permissions(&tmp, permissions))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 fn collect(cli: &Cli) -> Result<Vec<(PathBuf, Lang)>> {
     let mut files = Vec::new();
     for p in &cli.paths {
