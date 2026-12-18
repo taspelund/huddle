@@ -638,6 +638,10 @@ impl<'a> Builder<'a> {
             let tog = self.d.cat(vec![open, nested, b2, close_tok]);
             res = self.d.alt(tog, res);
         }
+        // The items indent past the line the list opens on, not past the
+        // continuation indent of an operator chain it is in.
+        let res = self.d.hung(res);
+        let res = self.d.hang(0, res);
         Ok(self.d.alt(flat, res))
     }
 

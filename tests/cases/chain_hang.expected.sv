@@ -4,9 +4,9 @@ module m;
       begin
         x_q <= y_d[addr]
             ? x_q
-            : 1'b0 == b || ready
-                | calc() ^ a - x_q
-                    * &valid * {
+            : 1'b0 == b
+                || ready | calc() ^ a
+                    - x_q * &valid * {
                       a != a,
                       ready,
                       !valid,
