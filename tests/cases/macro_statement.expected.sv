@@ -5,4 +5,15 @@ module m;
     )
     /* c */
   end
+  initial begin
+    `uvm_info(
+      `gfn,
+      $sformatf("seed 0x%08h", seed),
+      UVM_LOW
+    )
+  end
+  initial
+    case (a)
+      1: `foo(aaaaaaaa, bbbbbbbbbb)
+    endcase
 endmodule

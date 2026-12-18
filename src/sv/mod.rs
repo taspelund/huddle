@@ -614,16 +614,18 @@ impl<'a> Builder<'a> {
             v.push(self.bump());
         }
         let last = &self.t[self.pos - 1];
+        // A macro call, such as `uvm_info(...), needs no semicolon. It must
+        // end its line, or `error "msg" would be a call to `error followed
+        // by a string. A closing keyword such as `end` right after it is
+        // printed on a new line, so the call ends its line in the output,
+        // and the next pass must read it the same way.
+        let macro_call = self.t[start].kind == Kind::Macro && (last.kind == Kind::Macro || last.is(")"));
+        let next = self.cur();
+        let ends_line =
+            self.at_eof() || self.closes_block(self.pos) || next.leading.first().map_or(next.own_line, |c| c.own_line);
         if self.at(";") {
             v.push(self.bump());
-        } else if self.t[start].kind == Kind::Macro
-            && (last.kind == Kind::Macro || last.is(")"))
-            && (self.at_eof() || self.cur().leading.first().map_or(self.cur().own_line, |c| c.own_line))
-        {
-            // A macro call, such as `uvm_info(...), needs no semicolon. It
-            // must end its line, or `error "msg" would be a call to `error
-            // followed by a string.
-        } else {
+        } else if !(macro_call && ends_line) {
             return Err(());
         }
         Ok(Item::Doc(self.d.cat(v)))
