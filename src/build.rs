@@ -256,7 +256,13 @@ impl<'a> P<'a> {
         } else {
             t.text.clone()
         };
+        let escaped = !self.vhdl && text.starts_with('\\');
         v.push(if text.contains('\n') { self.d.verbatim(&text) } else { self.d.text(text) });
+        if escaped {
+            // A SystemVerilog escaped identifier ends at white space, so
+            // something like `\a+b ;` needs its space even before `;`.
+            v.push(self.d.space_before_next());
+        }
         if !t.trailing.is_empty() {
             v.push(self.trail_doc(i));
         }

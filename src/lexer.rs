@@ -470,12 +470,12 @@ impl<'a> Lexer<'a> {
                     self.push_token(Kind::Str, start, self.i, t);
                 }
                 b'\\' => {
-                    // Escaped identifier: up to white space. The trailing
-                    // space is part of the text so that it is never lost.
+                    // Escaped identifier: up to white space, which the
+                    // printer must keep after it (see `tok_doc`).
                     while self.i < self.b.len() && !self.b[self.i].is_ascii_whitespace() {
                         self.i += 1;
                     }
-                    let t = format!("{} ", &self.src[start..self.i]);
+                    let t = self.src[start..self.i].to_string();
                     self.push_token(Kind::Ident, start, self.i, t);
                 }
                 b'$' if is_ident(self.peek(1)) => {

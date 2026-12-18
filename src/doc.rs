@@ -44,6 +44,9 @@ pub enum Node {
     Concat(Vec<DocId>),
     /// A choice between two layouts.
     Alt(DocId, DocId),
+    /// A space before the next text, unless that text starts with a space
+    /// or a new line comes first. Its width counts as zero.
+    SpaceBeforeNext,
     /// Indents the lines that start inside it.
     Nest(u32, DocId),
     /// Indents the lines that start inside it to the column where it
@@ -126,6 +129,9 @@ impl Doc {
     pub fn nest(&mut self, n: u32, d: DocId) -> DocId {
         self.push(Node::Nest(n, d))
     }
+    pub fn space_before_next(&mut self) -> DocId {
+        self.push(Node::SpaceBeforeNext)
+    }
     pub fn align(&mut self, d: DocId) -> DocId {
         self.push(Node::Align(d))
     }
@@ -159,6 +165,7 @@ impl Doc {
             // can follow. The comment text before it would otherwise count
             // toward the column width.
             Node::EndLine => None,
+            Node::SpaceBeforeNext => Some(0),
             Node::Concat(v) => v.iter().map(|&c| self.flat_width(c)).sum(),
             Node::Alt(a, b) | Node::Fallback(a, b) => {
                 match (self.flat_width(*a), self.flat_width(*b)) {
@@ -212,6 +219,7 @@ enum R {
     Verbatim(DocId),
     Nl(u32),
     Indent(u32),
+    SpaceBeforeNext,
     Cat(Rc<R>, Rc<R>),
 }
 
@@ -378,6 +386,9 @@ impl<'a> Resolver<'a> {
                 let st = if ctx.st == St::Mid { St::Due } else { ctx.st };
                 vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st, r: Rc::new(R::Nil) }]
             }
+            Node::SpaceBeforeNext => {
+                vec![Lay { bad: 0, pen: 0, lines: 0, col: ctx.col, st: ctx.st, r: Rc::new(R::SpaceBeforeNext) }]
+            }
             Node::Break { forced } => match ctx.st {
                 St::Bol => vec![Lay {
                     bad: 0,
@@ -501,6 +512,8 @@ struct Out<'a> {
     doc: &'a Doc,
     s: String,
     pending: Option<u32>,
+    /// Set by `Node::SpaceBeforeNext` until the next text or line break.
+    space_before_next: bool,
 }
 
 impl Out<'_> {
@@ -510,6 +523,9 @@ impl Out<'_> {
         }
         if let Some(i) = self.pending.take() {
             self.s.extend(std::iter::repeat_n(' ', i as usize));
+        }
+        if std::mem::take(&mut self.space_before_next) && !t.starts_with(' ') {
+            self.s.push(' ');
         }
         self.s.push_str(t);
     }
@@ -555,7 +571,9 @@ impl Out<'_> {
                     trim_trailing(&mut self.s);
                     self.s.push('\n');
                     self.pending = Some(*i);
+                    self.space_before_next = false;
                 }
+                R::SpaceBeforeNext => self.space_before_next = true,
                 R::Indent(i) => {
                     if self.pending.is_some() {
                         self.pending = Some(*i);
@@ -579,7 +597,7 @@ fn trim_trailing(s: &mut String) {
 /// renders the result. Choosing per item is exact because each item starts
 /// at the beginning of a line.
 pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
-    let mut out = Out { doc, s: String::new(), pending: Some(0) };
+    let mut out = Out { doc, s: String::new(), pending: Some(0), space_before_next: false };
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let mut res = Resolver::new(doc, width);
