@@ -612,14 +612,7 @@ impl<'a> P<'a> {
         let e = self.edoc(e);
         pre.push(e);
         let rhs = self.d.cat(pre);
-        let s = self.sp();
-        let same = self.d.cat(vec![op, s, rhs]);
-        let b = self.d.brk();
-        let inner = self.d.cat(vec![b, rhs]);
-        let nested = self.d.nest(self.cont, inner);
-        let next = self.d.cat(vec![op, nested]);
-        let next = self.d.cost(1, next);
-        Ok(self.d.alt(same, next))
+        Ok(self.after_op(op, rhs))
     }
 
     fn expr_stmt(&mut self) -> PR<Out> {

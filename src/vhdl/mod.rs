@@ -853,14 +853,7 @@ impl<'a> P<'a> {
         let rest = self.d.cat(rest);
         v.push(self.d.nest(self.cont, rest));
         let rhs = self.d.cat(v);
-        let s = self.sp();
-        let same = self.d.cat(vec![op, s, rhs]);
-        let b = self.d.brk();
-        let inner = self.d.cat(vec![b, rhs]);
-        let nested = self.d.nest(self.cont, inner);
-        let next = self.d.cat(vec![op, nested]);
-        let next = self.d.cost(1, next);
-        Ok(self.d.alt(same, next))
+        Ok(self.after_op(op, rhs))
     }
 
     /// `a after 1 ns, b after 2 ns` or `unaffected`.
@@ -1027,14 +1020,7 @@ impl<'a> P<'a> {
     fn rhs_v(&mut self, op: DocId) -> PR<DocId> {
         let e = self.vexpr()?;
         let e = self.operand(e);
-        let s = self.sp();
-        let same = self.d.cat(vec![op, s, e]);
-        let b = self.d.brk();
-        let inner = self.d.cat(vec![b, e]);
-        let nested = self.d.nest(self.cont, inner);
-        let next = self.d.cat(vec![op, nested]);
-        let next = self.d.cost(1, next);
-        Ok(self.d.alt(same, next))
+        Ok(self.after_op(op, e))
     }
 
     fn vexpr(&mut self) -> PR<E> {

@@ -625,6 +625,27 @@ impl<'a> P<'a> {
         self.d.cat(vec![lead, raw, trail])
     }
 
+    /// `op` followed by the right side of an assignment or initializer
+    /// (`=`, `<=`, `:=`). The right side stays on the operator's line, or
+    /// moves to the next line at continuation indent for a cost of half a
+    /// line. It moves when that avoids overflow, or when the layout with
+    /// the move has fewer lines in total; a tie keeps it on the line.
+    ///
+    /// Called by:
+    /// - SystemVerilog assignments and declarations (`sv::rhs`)
+    /// - VHDL initializers (`vhdl::rhs_v`)
+    /// - VHDL signal and variable assignments (`vhdl::conditional`)
+    pub(crate) fn after_op(&mut self, op: DocId, rhs: DocId) -> DocId {
+        let s = self.sp();
+        let same = self.d.cat(vec![op, s, rhs]);
+        let b = self.d.brk();
+        let inner = self.d.cat(vec![b, rhs]);
+        let nested = self.d.nest(self.cont, inner);
+        let next = self.d.cat(vec![op, nested]);
+        let next = self.d.cost(1, next);
+        self.d.alt(same, next)
+    }
+
     /// The doc of an operand, which costs extra when broken.
     pub(crate) fn operand(&mut self, e: E) -> DocId {
         let d = self.edoc(e);
