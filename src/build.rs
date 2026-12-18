@@ -616,7 +616,6 @@ impl<'a> P<'a> {
     /// to `assemble`.
     pub(crate) fn entry(&mut self, ctx: Ctx) -> Entry {
         let first = self.begin_item();
-        self.skip = Some(first);
         // expect(): callers stop at the end of the file before asking for
         // another entry.
         let out = self.item(ctx).expect("entry() called at end of file");
@@ -631,21 +630,29 @@ impl<'a> P<'a> {
         if self.at_eof() {
             return Err(());
         }
+        Ok(self.parse_or_keep(|p| if p.vhdl { p.vhdl_item(ctx) } else { p.sv_item(ctx) }))
+    }
+
+    /// Parses one entry with `parse`. If `parse` fails or consumes nothing,
+    /// rewinds, drops the warnings recorded during the attempt, and keeps
+    /// the entry as written instead.
+    pub(crate) fn parse_or_keep(&mut self, parse: impl FnOnce(&mut Self) -> PR<Out>) -> Out {
         let start = self.pos;
         let skip = self.skip;
+        let warnings = self.warnings.len();
         let furthest = std::mem::replace(&mut self.furthest, start);
-        let attempt = if self.vhdl { self.vhdl_item(ctx) } else { self.sv_item(ctx) };
-        let out = match attempt {
+        let out = match parse(self) {
             Ok(o) if self.pos > start => o,
             _ => {
                 let stop = self.furthest;
                 self.pos = start;
                 self.skip = skip;
+                self.warnings.truncate(warnings);
                 Out::Doc(self.fallback(stop))
             }
         };
         self.furthest = self.furthest.max(furthest);
-        Ok(out)
+        out
     }
 
     /// Consumes an operator token.
@@ -714,11 +721,14 @@ impl<'a> P<'a> {
         self.pos = end;
         let (first, last) = (&self.t[start], &self.t[end - 1]);
         let near = &self.t[(stop + 1).min(self.t.len() - 1)];
+        let stopped_at = if near.kind == Kind::Eof {
+            "the end of the file".to_string()
+        } else {
+            format!("`{}` on line {}", near.text.trim(), self.line_of(near.start))
+        };
         self.warnings.push(format!(
-            "line {}: unsupported syntax, kept as written (stopped at `{}` on line {})",
+            "line {}: unsupported syntax, kept as written (stopped at {stopped_at})",
             self.line_of(first.start),
-            near.text.trim(),
-            self.line_of(near.start)
         ));
         let lead = if self.skip == Some(start) { self.d.nil() } else { self.lead_doc(start) };
         let text = &self.src[first.start..last.end];

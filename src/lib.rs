@@ -157,4 +157,15 @@ mod tests {
         let out = format(&src, Lang::SystemVerilog, &Config::default()).unwrap();
         assert!(out.text.starts_with("module m;\n"));
     }
+
+    #[test]
+    fn one_unsupported_construct_gives_one_warning() {
+        // The `ifdef splits the always_ff header, so the whole module is
+        // kept as written. The parser's earlier attempts inside the module
+        // kept smaller pieces as written before the module failed; their
+        // warnings must not be reported.
+        let src = "module m;\n`ifdef A\n  always_ff @(posedge a) begin\n`else\n  always_ff @(posedge b) begin\n`endif\n    x <= y;\n  end\nendmodule\n";
+        let out = format(src, Lang::SystemVerilog, &Config::default()).unwrap();
+        assert_eq!(out.warnings, ["line 1: unsupported syntax, kept as written (stopped at the end of the file)"]);
+    }
 }

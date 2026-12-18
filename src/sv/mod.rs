@@ -361,17 +361,7 @@ impl<'a> P<'a> {
         let mut entries = Vec::new();
         while !self.at_eof() && !self.at("endcase") {
             let first = self.begin_item();
-            self.skip = Some(first);
-            let start = self.pos;
-            let out = match self.case_item(ctx) {
-                Ok(o) => o,
-                Err(()) => {
-                    let stop = self.furthest;
-                    self.pos = start;
-                    self.skip = Some(first);
-                    Out::Doc(self.fallback(stop))
-                }
-            };
+            let out = self.parse_or_keep(|p| p.case_item(ctx));
             entries.push(Entry { first, out });
         }
         let body = self.assemble(&entries);

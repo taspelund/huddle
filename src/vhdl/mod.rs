@@ -512,16 +512,7 @@ impl<'a> P<'a> {
             let mut entries = Vec::new();
             while !self.at("end") && !self.at_eof() {
                 let first = self.begin_item();
-                let start = self.pos;
-                let out = match self.record_field() {
-                    Ok(o) => o,
-                    Err(()) => {
-                        let stop = self.furthest;
-                        self.pos = start;
-                        self.skip = Some(first);
-                        Out::Doc(self.fallback(stop))
-                    }
-                };
+                let out = self.parse_or_keep(|p| p.record_field());
                 entries.push(Entry { first, out });
             }
             let body = self.assemble(&entries);
