@@ -1,8 +1,8 @@
 module m;
-    property p;
-	@(posedge clk)
-  	  a |-> b;
-    endproperty
+    specify
+	(a => b) =
+  	  (1, 2);
+    endspecify
 	/*
 		indented by a tab
 	 */

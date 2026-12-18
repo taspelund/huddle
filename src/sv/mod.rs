@@ -131,6 +131,7 @@ impl<'a> Builder<'a> {
                 "import" | "export" => return self.import().map(Item::Doc),
                 "modport" => return self.modport().map(Item::Doc),
                 "assert" | "assume" | "cover" | "restrict" => return self.assertion(scope).map(Item::Doc),
+                "property" | "sequence" => return self.property_decl().map(Item::Doc),
                 "clocking" => return self.clocking(Vec::new()).map(Item::Doc),
                 "default" | "global" if self.nth(1).is("clocking") => {
                     let prefix = vec![self.bump(), self.sp()];
@@ -458,6 +459,81 @@ impl<'a> Builder<'a> {
             v.push(self.body_or_semi(scope)?);
         }
         Ok(self.d.cat(v))
+    }
+
+    /// `property name [(ports)]; [declarations] spec; endproperty`, or the
+    /// same for `sequence`.
+    fn property_decl(&mut self) -> Parsed<DocId> {
+        let end_kw = if self.at("property") { "endproperty" } else { "endsequence" };
+        let mut head = vec![self.bump(), self.sp(), self.ident()?];
+        if self.at("(") {
+            let open = self.bump();
+            let mut items = Vec::new();
+            while !self.at(")") && !self.at_eof() {
+                items.push(self.formal_port()?);
+            }
+            head.push(self.list(open, items, ")", ListStyle::Auto, true)?);
+        }
+        head.push(self.expect(";")?);
+        let mut body = Vec::new();
+        // Local variables, as in `logic [7:0] v;`.
+        while self.cur().kind == Kind::Keyword && TYPE_KEYWORDS.contains(&self.cur().text.as_str()) {
+            body.push(self.d.brk());
+            let d = match self.decl()? {
+                Item::Doc(d) => d,
+                Item::Row(_, cells) => self.join_row(&cells),
+            };
+            body.push(d);
+        }
+        let (prefix, prop) = self.property_spec()?;
+        body.push(self.d.brk());
+        if let Some(p) = prefix {
+            body.push(p);
+            body.push(self.d.brk());
+        }
+        body.push(prop);
+        body.push(self.expect(";")?);
+        let (inner, end) = self.expect_close(end_kw, CloserPlace::NewLine)?;
+        body.push(inner);
+        let label = self.end_label()?;
+        let body = self.d.cat(body);
+        let nested = self.nest_block(body);
+        let b = self.d.brk();
+        let head = self.d.cat(head);
+        Ok(self.d.cat(vec![head, nested, b, end, label]))
+    }
+
+    /// A port of a property or sequence: `a`, `logic [7:0] b`, `sequence
+    /// s`, `untyped u`, `local input int n = 1`.
+    fn formal_port(&mut self) -> Parsed<ListItem> {
+        let first = self.begin_item();
+        let mut ty = Vec::new();
+        if self.at("local") {
+            ty.push(self.bump());
+            ty.push(self.sp());
+            if self.at_any(DIRECTIONS) {
+                ty.push(self.bump());
+                ty.push(self.sp());
+            }
+        }
+        if self.at_any(&["sequence", "property", "untyped"]) {
+            ty.push(self.bump());
+            ty.push(self.sp());
+        } else if let Some(t) = self.type_cell()? {
+            ty.push(t);
+            ty.push(self.sp());
+        }
+        ty.push(self.ident()?);
+        if self.at("=") {
+            ty.push(self.sp());
+            ty.push(self.bump());
+            ty.push(self.sp());
+            let e = self.expr()?;
+            ty.push(self.edoc(e));
+        }
+        let mut cells = vec![Some(self.d.cat(ty))];
+        self.list_comma(&mut cells, ")")?;
+        Ok(ListItem { first, cells, tight: false })
     }
 
     /// A property with its optional clock and reset:
@@ -1696,6 +1772,29 @@ impl<'a> Builder<'a> {
         Ok(Op { doc: self.d.cat(v), first: '#', last })
     }
 
+    /// A parenthesized sequence, which may end in match items that assign
+    /// local variables: `(valid, v = data, n++)`.
+    fn paren_sequence(&mut self) -> Parsed<DocId> {
+        let open = self.bump();
+        let e = self.expr()?;
+        let mut v = vec![open, self.edoc(e)];
+        while self.at(",") {
+            v.push(self.bump());
+            v.push(self.sp());
+            let lhs = self.expr()?;
+            v.push(self.edoc(lhs));
+            if self.at_any(ASSIGN_OPS) {
+                v.push(self.sp());
+                v.push(self.bump());
+                v.push(self.sp());
+                let rhs = self.expr()?;
+                v.push(self.edoc(rhs));
+            }
+        }
+        v.push(self.expect(")")?);
+        Ok(self.d.cat(v))
+    }
+
     /// `a` or `a:b` inside brackets that the caller handles, where `b` may
     /// be `$`.
     fn range_in_brackets(&mut self) -> Parsed<DocId> {
@@ -1805,6 +1904,12 @@ impl<'a> Builder<'a> {
             }
             Kind::Keyword => match t.text.as_str() {
                 "null" | "this" | "super" | "default" => Ok(self.bump()),
+                // `strong(s)`, `weak(s)`, `first_match(s, v = 1)`.
+                "strong" | "weak" | "first_match" if self.in_property > 0 && self.nth(1).is("(") => {
+                    let k = self.bump();
+                    let a = self.call_args()?;
+                    Ok(self.d.cat(vec![k, a]))
+                }
                 "new" => {
                     let n = self.bump();
                     if self.at("[") {
@@ -1826,7 +1931,7 @@ impl<'a> Builder<'a> {
             },
             Kind::Op => match t.text.as_str() {
                 "(" => {
-                    let p = self.paren_expr()?;
+                    let p = if self.in_property > 0 { self.paren_sequence()? } else { self.paren_expr()? };
                     if self.at("'") && self.nth(1).is("(") {
                         // Size cast: `(W+1)'(x)`.
                         let q = self.bump();
