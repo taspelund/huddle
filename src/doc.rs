@@ -43,7 +43,9 @@ pub enum Node {
     /// The end of a line comment: the next text must start a new line, but
     /// the line break is only taken (and paid for) if text follows.
     EndLine,
-    Concat(Vec<DocId>),
+    /// The docs one after another, each with the start of the docs after
+    /// it (see `Ctx::reserve`).
+    Concat(Vec<DocId>, Box<[Head]>),
     /// A choice between two layouts.
     Alt(DocId, DocId),
     /// A space before the next text, unless that text starts with a space
@@ -68,8 +70,11 @@ pub enum Node {
     KeepTogether(i32, DocId),
     /// Overflow inside does not count, as for a long trailing comment.
     IgnoreOverflow(DocId),
-    /// Only the layouts that do not overflow; none if every one does.
-    Fits(DocId),
+    /// The layouts of the first doc that fit, with the text that must
+    /// follow them on their line; if none does, the layouts of the
+    /// second. Cheaper than `Alt` where the second is only wanted when
+    /// the first cannot fit.
+    FitsOr(DocId, DocId),
     /// Only the cheapest layout of the doc, resolved on its own. For docs
     /// followed by a line break, which makes the cheapest layout the best
     /// whatever ends it; resolving them apart lets the resolver free their
@@ -81,6 +86,23 @@ pub enum Node {
 pub struct Doc {
     nodes: Vec<Node>,
     widths: Vec<u32>,
+    heads: Vec<Head>,
+}
+
+/// The text a doc starts with, up to where it may first break its line.
+#[derive(Clone, Copy)]
+pub struct Head {
+    /// The width of that text, at least.
+    width: u32,
+    /// Whether the doc may break its line; if not, `width` is all of it.
+    breaks: bool,
+}
+
+impl Head {
+    /// This head followed by `next`.
+    fn then(self, next: Head) -> Head {
+        if self.breaks { self } else { Head { width: self.width + next.width, breaks: next.breaks } }
+    }
 }
 
 fn text_width(s: &str) -> u32 {
@@ -93,16 +115,44 @@ impl Doc {
             Node::Text(s) => text_width(s),
             _ => 0,
         };
+        let head = self.head_of(&n, w);
         self.nodes.push(n);
         self.widths.push(w);
+        self.heads.push(head);
         (self.nodes.len() - 1) as DocId
+    }
+
+    fn head_of(&self, n: &Node, width: u32) -> Head {
+        let h = |d: &DocId| self.heads[*d as usize];
+        let breaking = Head { width: 0, breaks: true };
+        match n {
+            Node::Text(_) => Head { width, breaks: false },
+            Node::Raw(lines) => Head { width: text_width(&lines[0].1), breaks: true },
+            Node::Verbatim(lines) => Head { width: text_width(&lines[0]), breaks: true },
+            Node::Break { .. } | Node::Blank(_) | Node::EndLine => breaking,
+            // A trailing comment's overflow does not count.
+            Node::IgnoreOverflow(_) => breaking,
+            Node::SpaceBeforeNext => Head { width: 0, breaks: false },
+            Node::Concat(v, _) => v.iter().fold(Head { width: 0, breaks: false }, |acc, c| acc.then(h(c))),
+            // Either side may be taken, so only the narrower start is
+            // certain, and the line may break after it.
+            Node::Alt(a, b) | Node::FitsOr(a, b) => Head { width: h(a).width.min(h(b).width), breaks: true },
+            Node::Nest(_, d)
+            | Node::Hang(_, d)
+            | Node::Hung(d)
+            | Node::Align(d)
+            | Node::Flat(d)
+            | Node::Cost(_, d)
+            | Node::KeepTogether(_, d)
+            | Node::Separate(d) => h(d),
+        }
     }
 
     pub fn text(&mut self, s: impl Into<Box<str>>) -> DocId {
         self.push(Node::Text(s.into()))
     }
     pub fn nil(&mut self) -> DocId {
-        self.push(Node::Concat(Vec::new()))
+        self.push(Node::Concat(Vec::new(), Box::new([])))
     }
     pub fn spaces(&mut self, n: usize) -> DocId {
         if n == 0 { self.nil() } else { self.text(" ".repeat(n)) }
@@ -133,7 +183,13 @@ impl Doc {
         if v.len() == 1 {
             return v[0];
         }
-        self.push(Node::Concat(v))
+        let mut after = Head { width: 0, breaks: false };
+        let mut follows = vec![after; v.len()];
+        for (k, &c) in v.iter().enumerate().rev() {
+            follows[k] = after;
+            after = self.heads[c as usize].then(after);
+        }
+        self.push(Node::Concat(v, follows.into()))
     }
     pub fn alt(&mut self, a: DocId, b: DocId) -> DocId {
         self.push(Node::Alt(a, b))
@@ -162,8 +218,8 @@ impl Doc {
     pub fn keep_together(&mut self, c: i32, d: DocId) -> DocId {
         self.push(Node::KeepTogether(c, d))
     }
-    pub fn fits(&mut self, d: DocId) -> DocId {
-        self.push(Node::Fits(d))
+    pub fn fits_or(&mut self, a: DocId, b: DocId) -> DocId {
+        self.push(Node::FitsOr(a, b))
     }
     pub fn ignore_overflow(&mut self, d: DocId) -> DocId {
         self.push(Node::IgnoreOverflow(d))
@@ -187,8 +243,8 @@ impl Doc {
             // toward the column width.
             Node::EndLine => None,
             Node::SpaceBeforeNext => Some(0),
-            Node::Concat(v) => v.iter().map(|&c| self.flat_width(c)).sum(),
-            Node::Alt(a, b) => {
+            Node::Concat(v, _) => v.iter().map(|&c| self.flat_width(c)).sum(),
+            Node::Alt(a, b) | Node::FitsOr(a, b) => {
                 match (self.flat_width(*a), self.flat_width(*b)) {
                     (Some(x), Some(y)) => Some(x.min(y)),
                     (x, y) => x.or(y),
@@ -197,7 +253,6 @@ impl Doc {
             Node::Nest(_, d)
             | Node::Hang(_, d)
             | Node::Hung(d)
-            | Node::Fits(d)
             | Node::Align(d)
             | Node::Flat(d)
             | Node::Cost(_, d)
@@ -233,6 +288,9 @@ struct Ctx {
     base: u32,
     /// The indent set by the innermost `Hang`.
     hang: u32,
+    /// The width of the text that follows the doc on its line, before
+    /// the line may break. Only `FitsOr` uses it.
+    reserve: u32,
     flat: bool,
     st: LineState,
     ignore: bool,
@@ -362,7 +420,7 @@ impl<'a> Resolver<'a> {
         // sides of a choice, so caching choices is enough to evaluate each
         // shared doc once per context; caching every node as well kept the
         // frontiers of the whole file alive and roughly doubled peak memory.
-        let cacheable = matches!(node, Node::Alt(..));
+        let cacheable = matches!(node, Node::Alt(..) | Node::FitsOr(..));
         if cacheable
             && let Some(f) = self.memo.get(&(id, ctx)) {
                 return f.clone();
@@ -462,7 +520,7 @@ impl<'a> Resolver<'a> {
                 let forced = if ctx.flat { lines } else { 0 };
                 vec![Layout { forced, overflow: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print }]
             }
-            Node::Concat(children) => {
+            Node::Concat(children, follows) => {
                 let mut cur = vec![Layout {
                     forced: 0,
                     overflow: 0,
@@ -473,10 +531,13 @@ impl<'a> Resolver<'a> {
                     st: ctx.st,
                     print: Rc::new(Print::Nil),
                 }];
-                for &c in children {
+                for (&c, after) in children.iter().zip(follows.iter()) {
+                    // The start of the children after it, and if none of
+                    // those may break, what follows this doc.
+                    let reserve = after.then(Head { width: ctx.reserve, breaks: true }).width;
                     let mut next = Vec::new();
                     for l in &cur {
-                        let f = self.eval(c, Ctx { col: l.col, line: l.line, st: l.st, ..ctx });
+                        let f = self.eval(c, Ctx { col: l.col, line: l.line, st: l.st, reserve, ..ctx });
                         for m in f.iter() {
                             next.push(Layout {
                                 forced: l.forced + m.forced,
@@ -548,9 +609,12 @@ impl<'a> Resolver<'a> {
                 let d = *d;
                 self.eval(d, Ctx { ignore: true, ..ctx }).to_vec()
             }
-            Node::Fits(d) => {
-                let d = *d;
-                self.eval(d, ctx).iter().filter(|l| l.overflow == 0).cloned().collect()
+            Node::FitsOr(a, b) => {
+                let (a, b) = (*a, *b);
+                let width = self.width;
+                let fits = |l: &&Layout| l.overflow == 0 && (l.st != LineState::Mid || l.col + ctx.reserve <= width);
+                let fit: Vec<Layout> = self.eval(a, ctx).iter().filter(fits).cloned().collect();
+                if fit.is_empty() { self.eval(b, ctx).to_vec() } else { fit }
             }
             Node::Separate(d) => {
                 let mut own = Resolver::new(self.doc, self.width);
@@ -681,7 +745,7 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let mut res = Resolver::new(doc, width);
-        let ctx = Ctx { col: 0, indent: 0, line: 0, base: 0, hang: 0, flat: false, st: LineState::Bol, ignore: false };
+        let ctx = Ctx { col: 0, indent: 0, line: 0, base: 0, hang: 0, reserve: 0, flat: false, st: LineState::Bol, ignore: false };
         let f = res.eval(item, ctx);
         let best = f
             .iter()

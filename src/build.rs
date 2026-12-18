@@ -1011,7 +1011,7 @@ impl<'a> Builder<'a> {
                 let spaced = self.d.hang(self.cont, spaced);
                 if self.in_index > 0 && prec >= crate::sv::ADDITIVE_PREC {
                     // In an index, on one line without spaces, or spaced
-                    // and wrapped when nothing else makes it fit.
+                    // and wrapped when that does not fit.
                     let mut v = vec![first];
                     for (op, d, joins) in rights {
                         v.push(op);
@@ -1022,8 +1022,9 @@ impl<'a> Builder<'a> {
                     }
                     let compact = self.d.cat(v);
                     let compact = self.d.flat(compact);
+                    // Breaking inside the index is the last resort.
                     let spaced = self.d.keep_together(KEEP_TOGETHER, spaced);
-                    return self.d.alt(compact, spaced);
+                    return self.d.fits_or(compact, spaced);
                 }
                 spaced
             }

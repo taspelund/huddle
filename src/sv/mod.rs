@@ -2251,8 +2251,7 @@ impl<'a> Builder<'a> {
         }
         let flat = self.d.cat(flat);
         let flat = self.d.flat(flat);
-        let flat = self.d.fits(flat);
-        Ok(self.d.alt(flat, lines))
+        Ok(self.d.fits_or(flat, lines))
     }
 
     fn instance(&mut self) -> Parsed<DocId> {
