@@ -832,6 +832,11 @@ impl<'a> Builder<'a> {
             if t.is(";") && depth <= 0 && blocks == 0 && groups == 0 {
                 break;
             }
+            // A macro call such as `DV_CHECK(x, a == b;) holds statements
+            // the parser does not read, and needs no semicolon after it.
+            if depth == 0 && blocks == 0 && groups == 0 && self.macro_call_ends(start, self.pos) {
+                break;
+            }
             if t.is("}") && depth == 0 && blocks == 0 && self.cur().kind != Kind::Op && groups == 0 {
                 break;
             }
