@@ -610,6 +610,12 @@ impl<'a> Builder<'a> {
             head.push(self.sp());
             head.push(self.bump());
         }
+        if self.at(";") {
+            // `default clocking cb;` names a clocking block declared
+            // elsewhere.
+            head.push(self.bump());
+            return Ok(self.d.cat(head));
+        }
         head.push(self.sp());
         head.push(self.timing()?);
         head.push(self.expect(";")?);
@@ -1754,6 +1760,8 @@ pub(crate) fn opens_block(toks: &[Token], i: usize) -> bool {
             !(qualified_proto || dpi)
         }
         "class" | "interface" => prev != "typedef" && prev != "virtual",
+        // `default clocking cb;` names a clocking block declared elsewhere.
+        "clocking" => !(toks[i + 1].kind == Kind::Ident && toks[i + 2].is(";")),
         "property" | "sequence" => !matches!(prev, "assert" | "assume" | "cover" | "restrict" | "expect"),
         _ => true,
     }
