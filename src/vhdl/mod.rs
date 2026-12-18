@@ -1431,8 +1431,11 @@ impl<'a> Builder<'a> {
     fn choices_or_range(&mut self) -> Parsed<DocId> {
         let mut v = vec![self.vrange()?];
         while self.at("|") {
+            // Choices that wrap continue at continuation indent, so they
+            // do not line up with the `when` in front of them.
             let s = self.sp();
             let b = self.d.brk();
+            let b = self.d.nest(self.cont, b);
             v.push(self.d.alt(s, b));
             v.push(self.bump());
             v.push(self.sp());
