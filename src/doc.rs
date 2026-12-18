@@ -15,9 +15,6 @@ pub type DocId = u32;
 /// trailing comments into one column. It has no width.
 pub const SENTINEL: char = '\u{1}';
 
-/// Cost of a forced line break inside a `Flat` node, in half lines. Large
-/// enough that any layout without one wins.
-const FORCED_IN_FLAT: i32 = 2000;
 /// Badness added for each line that overflows, on top of the overflow.
 const OVERFLOW_LINE_PENALTY: u32 = 20;
 /// Bound on the frontier size, so pathological input stays fast. Past it,
@@ -38,7 +35,8 @@ pub enum Node {
     /// as a string literal continued with `\`.
     Verbatim(Vec<Box<str>>),
     /// A line break, unless the line is still empty. `forced` breaks are
-    /// allowed inside `Flat` (at a large cost): they end line comments.
+    /// allowed inside `Flat`, where they end line comments, but a layout
+    /// with one loses to any layout without one.
     Break { forced: bool },
     /// A line break followed by this many empty lines (at least one).
     Blank(u32),
@@ -237,6 +235,10 @@ struct Rendered {
 /// One way to lay out a doc, and what it costs.
 #[derive(Clone)]
 struct Layout {
+    /// Line breaks taken inside `Flat` nodes, which only line comments and
+    /// multi-line text force. Compared first, so that any layout without
+    /// one wins, however much it overflows.
+    forced: u32,
     /// How far text runs past the page width, plus a penalty for each line
     /// that does. Compared before `cost`.
     overflow: u32,
@@ -249,13 +251,14 @@ struct Layout {
 }
 
 impl Layout {
-    fn key(&self) -> (u32, i32) {
-        (self.overflow, self.cost)
+    fn key(&self) -> (u32, u32, i32) {
+        (self.forced, self.overflow, self.cost)
     }
 
     /// This layout followed by `next`.
     fn then(self, next: Layout) -> Layout {
         Layout {
+            forced: self.forced + next.forced,
             overflow: self.overflow + next.overflow,
             cost: self.cost + next.cost,
             lines: self.lines + next.lines,
@@ -279,10 +282,10 @@ fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
         return v;
     }
     v.sort_by(|a, b| {
-        (a.st, a.col, a.overflow, a.cost).cmp(&(b.st, b.col, b.overflow, b.cost))
+        (a.st, a.col, a.key()).cmp(&(b.st, b.col, b.key()))
     });
     let mut out: Vec<Layout> = Vec::with_capacity(v.len().min(8));
-    let mut best: Option<(LineState, (u32, i32))> = None;
+    let mut best: Option<(LineState, (u32, u32, i32))> = None;
     for l in v {
         let keep = match best {
             Some((st, k)) if st == l.st => l.key() < k,
@@ -318,8 +321,8 @@ impl<'a> Resolver<'a> {
         if ctx.st != LineState::Due {
             return (None, ctx);
         }
-        let cost = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-        let l = Layout { overflow: 0, cost, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
+        let forced = if ctx.flat { 1 } else { 0 };
+        let l = Layout { forced, overflow: 0, cost: 2, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
         (Some(l), Ctx { col: ctx.indent, st: LineState::Bol, ..ctx })
     }
 
@@ -340,13 +343,14 @@ impl<'a> Resolver<'a> {
                 // A separating space at the start of a line (or after a line
                 // comment) is not printed. Wider runs of spaces are
                 // alignment padding and stay.
-                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::Nil) }]
             }
             Node::Text(_) => {
                 let w = doc.widths[id as usize];
                 let (pre, ctx) = self.due_newline(ctx);
                 let end = ctx.col + w;
                 let mut l = Layout {
+                    forced: 0,
                     overflow: self.overflow(ctx, ctx.col, end),
                     cost: 0,
                     lines: 0,
@@ -369,11 +373,8 @@ impl<'a> Resolver<'a> {
                     overflow += self.overflow(ctx, if i == 0 { start } else { 0 }, end);
                 }
                 let n = lines.len() as u32 - 1;
-                let mut cost = 2 * n as i32;
-                if ctx.flat {
-                    cost += FORCED_IN_FLAT;
-                }
-                let l = Layout { overflow, cost, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
+                let forced = if ctx.flat { n } else { 0 };
+                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -389,8 +390,8 @@ impl<'a> Resolver<'a> {
                     overflow += self.overflow(ctx, start, end);
                 }
                 let n = lines.len() as u32 - 1;
-                let cost = 2 * n as i32 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-                let l = Layout { overflow, cost, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
+                let forced = if ctx.flat { n } else { 0 };
+                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -398,13 +399,14 @@ impl<'a> Resolver<'a> {
             }
             Node::EndLine => {
                 let st = if ctx.st == LineState::Mid { LineState::Due } else { ctx.st };
-                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st, print: Rc::new(Print::Nil) }]
             }
             Node::SpaceBeforeNext => {
-                vec![Layout { overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
+                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
             }
             Node::Break { forced } => match ctx.st {
                 LineState::Bol => vec![Layout {
+                    forced: 0,
                     overflow: 0,
                     cost: 0,
                     lines: 0,
@@ -414,12 +416,10 @@ impl<'a> Resolver<'a> {
                 }],
                 LineState::Mid if ctx.flat && !forced => vec![],
                 _ => {
-                    let cost = 2 + if ctx.flat { FORCED_IN_FLAT } else { 0 };
-                    vec![Layout { overflow: 0, cost, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
+                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, cost: 2, lines: 1, col: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
                 }
             },
             Node::Blank(blank) => {
-                let extra = if ctx.flat { FORCED_IN_FLAT } else { 0 };
                 // At the start of a line, the line break is already taken.
                 let lines = if ctx.st == LineState::Bol { *blank } else { *blank + 1 };
                 let nl = Rc::new(Print::Nl(ctx.indent));
@@ -427,10 +427,12 @@ impl<'a> Resolver<'a> {
                 for _ in 1..lines {
                     print = Rc::new(Print::Cat(print, nl.clone()));
                 }
-                vec![Layout { overflow: 0, cost: 2 * lines as i32 + extra, lines, col: ctx.indent, st: LineState::Bol, print }]
+                let forced = if ctx.flat { lines } else { 0 };
+                vec![Layout { forced, overflow: 0, cost: 2 * lines as i32, lines, col: ctx.indent, st: LineState::Bol, print }]
             }
             Node::Concat(children) => {
                 let mut cur = vec![Layout {
+                    forced: 0,
                     overflow: 0,
                     cost: 0,
                     lines: 0,
@@ -444,6 +446,7 @@ impl<'a> Resolver<'a> {
                         let f = self.eval(c, Ctx { col: l.col, st: l.st, ..ctx });
                         for m in f.iter() {
                             next.push(Layout {
+                                forced: l.forced + m.forced,
                                 overflow: l.overflow + m.overflow,
                                 cost: l.cost + m.cost,
                                 lines: l.lines + m.lines,
@@ -504,7 +507,7 @@ impl<'a> Resolver<'a> {
             }
             Node::Separate(d) => {
                 let mut own = Resolver::new(self.doc, self.width);
-                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.overflow, l.cost, l.col)).cloned();
+                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned();
                 // Render the layout now, so that the module holds text
                 // rather than the layout tree of every entry. At the start
                 // of a line, the indent of the first text is still to be
@@ -635,7 +638,7 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
         let f = res.eval(item, ctx);
         let best = f
             .iter()
-            .min_by_key(|l| (l.overflow, l.cost, l.col))
+            .min_by_key(|l| (l.key(), l.col))
             .expect("a top-level item always has a layout");
         out.render(&best.print);
         // Every item ends its line.

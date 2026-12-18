@@ -62,9 +62,11 @@ The same entry works for `systemverilog` and `vhdl`.
    breaks unless a style rule demands one.
 3. **Resolve.** For each Doc node and start position the resolver keeps only
    the Pareto frontier of layouts over (cost, end column of the last line).
-   Cost is (overflow, line cost): overflow counts the columns past the page
-   width plus 20 for each overflowing line, and line cost counts lines plus
-   penalties in half lines.
+   Cost is (forced breaks, overflow, line cost): forced breaks counts the
+   line breaks that line comments and multi-line text force inside a `Flat`
+   node, overflow counts the columns past the page width plus 20 for each
+   overflowing line, and line cost counts lines plus penalties in half
+   lines.
 4. **Align trailing comments**, after the layout is fixed.
 5. **Check** that re-lexing the output gives the input's tokens and comments.
 
