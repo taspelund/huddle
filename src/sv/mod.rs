@@ -23,6 +23,14 @@ const OPENERS: &[&str] = &[
     "property", "sequence", "clocking", "config", "primitive", "table", "checker",
 ];
 
+/// One name of a declaration, with its value and the comma after it.
+#[derive(Clone, Copy)]
+struct Declarator {
+    name: DocId,
+    value: Option<DocId>,
+    comma: Option<DocId>,
+}
+
 fn closes(s: &str) -> bool {
     (s.starts_with("end") && crate::lexer::is_keyword(s)) || matches!(s, "join" | "join_any" | "join_none")
 }
@@ -1614,20 +1622,12 @@ impl<'a> Builder<'a> {
             dir = Some(self.d.cat(vec![d, s, skew]));
         }
         let ty = self.type_cell()?;
-        let mut decls = Vec::new();
-        loop {
-            let (name, value) = self.declarator()?;
-            let comma = self.eat(",");
-            decls.push((name, value, comma));
-            if comma.is_none() {
-                break;
-            }
-        }
+        let decls = self.declarator_list()?;
         let semi = self.expect(";")?;
         let kind = if dir.is_some() { RowKind::DirDecl } else { RowKind::Decl };
         let mut cells = vec![dir, ty];
-        if decls.len() == 1 {
-            let (name, value, _) = decls[0];
+        if let [one] = decls[..] {
+            let Declarator { name, value, .. } = one;
             match value {
                 Some(v) => {
                     cells.push(Some(name));
@@ -1646,32 +1646,37 @@ impl<'a> Builder<'a> {
         let mut cells = vec![Some(kw)];
         let ty = if self.at("type") { Some(self.bump()) } else { self.type_cell()? };
         cells.push(ty);
-        let mut decls = Vec::new();
-        loop {
-            let (name, value) = self.declarator()?;
-            let comma = self.eat(",");
-            decls.push((name, value, comma));
-            if comma.is_none() {
-                break;
-            }
-        }
+        let decls = self.declarator_list()?;
         let semi = self.expect(";")?;
-        if decls.len() == 1 && decls[0].1.is_some() {
-            let (name, value, _) = decls[0];
+        if let [Declarator { name, value: Some(value), .. }] = decls[..] {
             cells.push(Some(name));
-            cells.push(Some(self.d.cat(vec![value.unwrap(), semi])));
+            cells.push(Some(self.d.cat(vec![value, semi])));
             return Ok(Item::Row(RowKind::Param, cells));
         }
         cells.push(Some(self.declarators(decls, semi)));
         Ok(Item::Row(RowKind::Param, cells))
     }
 
+    /// The names of a declaration, each with its value and the comma
+    /// after it: `a = 1, b`.
+    fn declarator_list(&mut self) -> Parsed<Vec<Declarator>> {
+        let mut decls = Vec::new();
+        loop {
+            let (name, value) = self.declarator()?;
+            let comma = self.eat(",");
+            decls.push(Declarator { name, value, comma });
+            if comma.is_none() {
+                return Ok(decls);
+            }
+        }
+    }
+
     /// The names of a declaration, each with its value and comma, and the
     /// `;` after them: `a = 1, b = 2;`. Lines wrap after a comma, at
     /// continuation indent, rather than inside a value.
-    fn declarators(&mut self, decls: Vec<(DocId, Option<DocId>, Option<DocId>)>, semi: DocId) -> DocId {
+    fn declarators(&mut self, decls: Vec<Declarator>, semi: DocId) -> DocId {
         let mut v = Vec::new();
-        for (k, (name, value, comma)) in decls.into_iter().enumerate() {
+        for (k, Declarator { name, value, comma }) in decls.into_iter().enumerate() {
             if k > 0 {
                 let s = self.sp();
                 let b = self.d.brk();
