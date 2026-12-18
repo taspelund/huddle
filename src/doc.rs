@@ -36,8 +36,8 @@ pub enum Node {
     /// A line break, unless the line is still empty. `forced` breaks are
     /// allowed inside `Flat` (at a large cost): they end line comments.
     Break { forced: bool },
-    /// An empty line.
-    Blank,
+    /// A line break followed by this many empty lines (at least one).
+    Blank(u32),
     /// The end of a line comment: the next text must start a new line, but
     /// the line break is only taken (and paid for) if text follows.
     EndLine,
@@ -108,8 +108,8 @@ impl Doc {
     pub fn end_line(&mut self) -> DocId {
         self.push(Node::EndLine)
     }
-    pub fn blank(&mut self) -> DocId {
-        self.push(Node::Blank)
+    pub fn blank(&mut self, lines: u32) -> DocId {
+        self.push(Node::Blank(lines))
     }
     pub fn cat(&mut self, v: Vec<DocId>) -> DocId {
         if v.len() == 1 {
@@ -144,7 +144,7 @@ impl Doc {
     pub fn flat_width(&self, id: DocId) -> Option<u32> {
         match &self.nodes[id as usize] {
             Node::Text(_) => Some(self.widths[id as usize]),
-            Node::Raw(_) | Node::Verbatim(_) | Node::Break { forced: true } | Node::Blank => None,
+            Node::Raw(_) | Node::Verbatim(_) | Node::Break { forced: true } | Node::Blank(_) => None,
             // An optional break in a flat layout is either impossible or
             // empty (at the start of a line, which cells never are).
             Node::Break { forced: false } => None,
@@ -385,15 +385,16 @@ impl<'a> Resolver<'a> {
                     vec![Lay { bad: 0, pen, lines: 1, col: ctx.indent, st: St::Bol, r: Rc::new(R::Nl(ctx.indent)) }]
                 }
             },
-            Node::Blank => {
+            Node::Blank(blank) => {
                 let extra = if ctx.flat { FORCED_IN_FLAT } else { 0 };
+                // At the start of a line, the line break is already taken.
+                let lines = if ctx.st == St::Bol { *blank } else { *blank + 1 };
                 let nl = Rc::new(R::Nl(ctx.indent));
-                if ctx.st == St::Bol {
-                    vec![Lay { bad: 0, pen: 2 + extra, lines: 1, col: ctx.indent, st: St::Bol, r: nl }]
-                } else {
-                    let r = Rc::new(R::Cat(nl.clone(), nl));
-                    vec![Lay { bad: 0, pen: 4 + extra, lines: 2, col: ctx.indent, st: St::Bol, r }]
+                let mut r = nl.clone();
+                for _ in 1..lines {
+                    r = Rc::new(R::Cat(r, nl.clone()));
                 }
+                vec![Lay { bad: 0, pen: 2 * lines as i32 + extra, lines, col: ctx.indent, st: St::Bol, r }]
             }
             Node::Concat(children) => {
                 let mut cur = vec![Lay {

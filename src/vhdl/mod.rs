@@ -780,7 +780,7 @@ impl<'a> P<'a> {
         let mut vert = Vec::new();
         let mut flat = vec![head];
         for ((r, f), a) in rows.iter().zip(&firsts).zip(aligned) {
-            let lead = self.lead_doc(*f, false);
+            let lead = self.lead_doc(*f);
             vert.push(self.d.brk());
             vert.push(lead);
             vert.push(a);
@@ -1218,7 +1218,7 @@ impl<'a> P<'a> {
         let items = self.assoc_items_after_open()?;
         if items.len() == 1 && items[0].cells.len() == 1 {
             let (inner, close) = self.expect_close(")")?;
-            let lead = self.lead_doc(items[0].first, false);
+            let lead = self.lead_doc(items[0].first);
             let e = items[0].cells[0].unwrap();
             return Ok(self.d.cat(vec![open, lead, e, inner, close]));
         }

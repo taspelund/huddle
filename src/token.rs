@@ -19,8 +19,8 @@ pub struct Comment {
     pub lines: Vec<(i32, String)>,
     /// Starts on its own line.
     pub own_line: bool,
-    /// A blank line comes before it.
-    pub blank_before: bool,
+    /// Blank lines right before it.
+    pub blank_lines: usize,
     /// Code does not follow on its line (always true for line comments
     /// and directives).
     pub newline_after: bool,
@@ -39,8 +39,8 @@ pub struct Token {
     pub trailing: Vec<Comment>,
     /// The token starts a source line.
     pub own_line: bool,
-    /// A blank line comes right before the token (after its comments).
-    pub blank_before: bool,
+    /// Blank lines right before the token (after its comments).
+    pub blank_lines: usize,
     /// Keywords compare case-insensitively (VHDL).
     pub ci: bool,
 }

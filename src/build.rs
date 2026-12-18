@@ -163,24 +163,43 @@ impl<'a> P<'a> {
     }
 
     /// One leading comment: on its own line or inline before the token.
-    pub(crate) fn comment_doc(&mut self, c: &Comment, allow_blank: bool) -> DocId {
+    pub(crate) fn comment_doc(&mut self, c: &Comment) -> DocId {
         let text = self.comment_text(c);
         let mut v = Vec::new();
         if c.own_line {
-            v.push(if allow_blank && c.blank_before && self.cfg.blank_lines_upper_bound > 0 {
-                self.d.blank()
-            } else {
-                self.d.brk()
-            });
+            v.push(self.d.brk());
         }
         v.push(text);
         v.push(if c.newline_after { self.d.hard() } else { self.sp() });
         self.d.cat(v)
     }
 
-    pub(crate) fn lead_doc(&mut self, i: usize, allow_blank: bool) -> DocId {
+    pub(crate) fn lead_doc(&mut self, i: usize) -> DocId {
         let t = &self.t[i];
-        let v: Vec<DocId> = t.leading.iter().map(|c| self.comment_doc(c, allow_blank)).collect();
+        let v: Vec<DocId> = t.leading.iter().map(|c| self.comment_doc(c)).collect();
+        self.d.cat(v)
+    }
+
+    /// The comments in front of the block or list entry that starts at
+    /// token `first`, with the blank lines between them and after the last
+    /// one. Blank lines above the first comment belong to the line break in
+    /// front of the entry (see `blank_lines_before`).
+    pub(crate) fn entry_comments(&mut self, first: usize) -> DocId {
+        let t = &self.t[first];
+        let mut v = Vec::new();
+        for (k, c) in t.leading.iter().enumerate() {
+            let text = self.comment_text(c);
+            if k > 0 {
+                let n = self.kept_blank_lines(c.blank_lines);
+                v.push(self.line_sep(n));
+            }
+            v.push(text);
+            v.push(if c.newline_after { self.d.hard() } else { self.sp() });
+        }
+        let after_comments = self.kept_blank_lines(t.blank_lines);
+        if !t.leading.is_empty() && after_comments > 0 {
+            v.push(self.d.blank(after_comments as u32));
+        }
         self.d.cat(v)
     }
 
@@ -206,7 +225,7 @@ impl<'a> P<'a> {
         let t = &self.t[i];
         let mut v = Vec::new();
         if with_leading && self.skip != Some(i) && !t.leading.is_empty() {
-            v.push(self.lead_doc(i, false));
+            v.push(self.lead_doc(i));
         }
         let text = if t.ci && t.kind == Kind::Keyword {
             match self.cfg.vhdl.keyword_case {
@@ -260,7 +279,8 @@ impl<'a> P<'a> {
         for c in &t.leading {
             let text = self.comment_text(c);
             if c.own_line {
-                v.push(if c.blank_before { self.d.blank() } else { self.d.brk() });
+                let n = self.kept_blank_lines(c.blank_lines);
+                v.push(self.line_sep(n));
             } else {
                 v.push(self.d.text(" "));
             }
@@ -354,9 +374,25 @@ impl<'a> P<'a> {
         out
     }
 
-    pub(crate) fn breaks_run(&self, first: usize) -> bool {
+    /// Blank lines printed where the source has `n` of them.
+    pub(crate) fn kept_blank_lines(&self, n: usize) -> usize {
+        n.min(self.cfg.blank_lines_upper_bound)
+    }
+
+    /// Blank lines printed before the entry that starts at token `first`,
+    /// above its comments if it has any. A run of aligned rows ends there.
+    pub(crate) fn blank_lines_before(&self, first: usize) -> usize {
         let t = &self.t[first];
-        t.leading.first().map_or(t.blank_before, |c| c.blank_before)
+        let n = t.leading.first().map_or(t.blank_lines, |c| c.blank_lines);
+        self.kept_blank_lines(n)
+    }
+
+    /// A line break followed by `blank_lines` empty lines.
+    pub(crate) fn line_sep(&mut self, blank_lines: usize) -> DocId {
+        match blank_lines {
+            0 => self.d.brk(),
+            n => self.d.blank(n as u32),
+        }
     }
 
     /// Aligns runs of rows of the same kind not separated by blank lines
@@ -378,7 +414,7 @@ impl<'a> P<'a> {
                     let mut j = i + 1;
                     while j < entries.len()
                         && matches!(&entries[j].out, Out::Row(k, _) if k == kind)
-                        && !(blank_breaks_run && self.breaks_run(entries[j].first))
+                        && !(blank_breaks_run && self.blank_lines_before(entries[j].first) > 0)
                     {
                         j += 1;
                     }
@@ -405,21 +441,9 @@ impl<'a> P<'a> {
         let docs = self.finish_entries(entries);
         let mut v = Vec::new();
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
-            let t = &self.t[e.first];
-            let blank = n > 0 && self.breaks_run(e.first) && self.cfg.blank_lines_upper_bound > 0;
-            v.push(if blank { self.d.blank() } else { self.d.brk() });
-            for (k, c) in t.leading.iter().enumerate() {
-                let text = self.comment_text(c);
-                if k > 0 {
-                    let b = c.blank_before && self.cfg.blank_lines_upper_bound > 0;
-                    v.push(if b { self.d.blank() } else { self.d.brk() });
-                }
-                v.push(text);
-                v.push(if c.newline_after { self.d.hard() } else { self.sp() });
-            }
-            if !t.leading.is_empty() && t.blank_before && self.cfg.blank_lines_upper_bound > 0 {
-                v.push(self.d.blank());
-            }
+            let blank_lines = if n > 0 { self.blank_lines_before(e.first) } else { 0 };
+            v.push(self.line_sep(blank_lines));
+            v.push(self.entry_comments(e.first));
             v.push(d);
         }
         self.d.cat(v)
@@ -432,18 +456,22 @@ impl<'a> P<'a> {
     /// The body of a module, interface or package: unlike `begin` blocks,
     /// it keeps a blank line after the header and before the end keyword.
     pub(crate) fn unit_body(&mut self, entries: &[Entry], end_kw: &str) -> PR<(DocId, DocId)> {
-        let keep = self.cfg.blank_lines_upper_bound > 0;
         let mut v = Vec::new();
-        if keep && entries.first().is_some_and(|e| self.breaks_run(e.first)) {
-            v.push(self.d.blank());
+        let blank_start = entries.first().map_or(0, |e| self.blank_lines_before(e.first));
+        if blank_start > 0 {
+            v.push(self.d.blank(blank_start as u32));
         }
         v.push(self.assemble(entries));
         let end_tok = &self.t[self.pos];
-        let blank_end = keep && !entries.is_empty() && end_tok.leading.is_empty() && end_tok.blank_before;
+        let blank_end = if !entries.is_empty() && end_tok.leading.is_empty() {
+            self.kept_blank_lines(end_tok.blank_lines)
+        } else {
+            0
+        };
         let (inner, end) = self.expect_close(end_kw)?;
         v.push(inner);
-        if blank_end {
-            v.push(self.d.blank());
+        if blank_end > 0 {
+            v.push(self.d.blank(blank_end as u32));
         }
         let inner = self.d.cat(v);
         Ok((self.nest_block(inner), end))
@@ -462,7 +490,7 @@ impl<'a> P<'a> {
             .iter()
             .map(|it| {
                 self.skip = None;
-                self.lead_doc(it.first, true)
+                self.lead_doc(it.first)
             })
             .collect();
         self.skip = saved;
@@ -478,10 +506,10 @@ impl<'a> P<'a> {
             };
         let aligned = self.finish_entries_in(&entries, false);
         let mut vert = Vec::new();
-        for (n, ((it, lead), row)) in items.iter().zip(&leads).zip(aligned).enumerate() {
-            let blank = n > 0 && self.breaks_run(it.first) && self.cfg.blank_lines_upper_bound > 0;
-            vert.push(if blank { self.d.blank() } else { self.d.brk() });
-            vert.push(*lead);
+        for (n, (it, row)) in items.iter().zip(aligned).enumerate() {
+            let blank_lines = if n > 0 { self.blank_lines_before(it.first) } else { 0 };
+            vert.push(self.line_sep(blank_lines));
+            vert.push(self.entry_comments(it.first));
             vert.push(row);
         }
         vert.push(close_inner);
@@ -530,9 +558,9 @@ impl<'a> P<'a> {
         for (n, (e, d)) in entries.iter().zip(docs).enumerate() {
             let one = [Entry { first: e.first, out: Out::Doc(d) }];
             let doc = self.assemble(&one);
-            let blank = n > 0 && self.breaks_run(e.first) && self.cfg.blank_lines_upper_bound > 0;
-            let item = if blank {
-                let b = self.d.blank();
+            let blank_lines = if n > 0 { self.blank_lines_before(e.first) } else { 0 };
+            let item = if blank_lines > 0 {
+                let b = self.d.blank(blank_lines as u32);
                 self.d.cat(vec![b, doc])
             } else {
                 doc
@@ -649,7 +677,7 @@ impl<'a> P<'a> {
             near.text.trim(),
             self.line_of(near.start)
         ));
-        let lead = if self.skip == Some(start) { self.d.nil() } else { self.lead_doc(start, false) };
+        let lead = if self.skip == Some(start) { self.d.nil() } else { self.lead_doc(start) };
         let text = &self.src[first.start..last.end];
         let base = first.col as i32;
         let lines: Vec<(i32, Box<str>)> = text

@@ -393,9 +393,10 @@ impl<'a> P<'a> {
                 label.push(self.edoc(e));
                 if self.at(",") {
                     label.push(self.bump());
-                    if self.breaks_run(self.pos) {
-                        // Keep a blank line the author put between labels.
-                        label.push(self.d.blank());
+                    let blank_lines = self.blank_lines_before(self.pos);
+                    if blank_lines > 0 {
+                        // Keep blank lines the author put between labels.
+                        label.push(self.d.blank(blank_lines as u32));
                     } else {
                         // Labels fill lines, wrapping after a comma.
                         let s = self.sp();
@@ -1447,7 +1448,7 @@ impl<'a> P<'a> {
         let e = self.expr()?;
         let e = self.edoc(e);
         if self.at("{") {
-            let lead = self.lead_doc(first, false);
+            let lead = self.lead_doc(first);
             let inner = self.concat()?;
             let close = self.expect("}")?;
             return Ok(self.d.cat(vec![open, lead, e, inner, close]));

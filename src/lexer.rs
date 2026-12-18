@@ -145,6 +145,12 @@ impl<'a> Lexer<'a> {
         self.src[self.line_start..at].chars().count() as u32
     }
 
+    /// Blank lines since the last token or comment: one newline ends the
+    /// previous line, and each further one leaves an empty line.
+    fn blank_lines(&self) -> usize {
+        self.newlines.saturating_sub(1) as usize
+    }
+
     fn peek(&self, k: usize) -> u8 {
         *self.b.get(self.i + k).unwrap_or(&0)
     }
@@ -195,7 +201,7 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
-        let c = Comment { lines, own_line, blank_before: self.newlines > 1, newline_after };
+        let c = Comment { lines, own_line, blank_lines: self.blank_lines(), newline_after };
         // A comment on the line of the previous token, followed by the end
         // of the line, trails that token.
         if !own_line && newline_after
@@ -375,7 +381,7 @@ impl<'a> Lexer<'a> {
 
     fn push_token(&mut self, kind: Kind, start: usize, end: usize, text: String) {
         let own_line = self.newlines > 0 || self.at_file_start;
-        let blank_before = self.newlines > 1;
+        let blank_lines = self.blank_lines();
         let col = self.col(start);
         self.tokens.push(Token {
             kind,
@@ -386,7 +392,7 @@ impl<'a> Lexer<'a> {
             leading: std::mem::take(&mut self.pending),
             trailing: Vec::new(),
             own_line,
-            blank_before,
+            blank_lines,
             ci: false,
         });
         self.newlines = 0;
@@ -429,7 +435,7 @@ impl<'a> Lexer<'a> {
                     let rest = &self.src[self.i..];
                     let eol = rest.find('\n').unwrap_or(rest.len());
                     let newline_after = rest[..eol].trim().is_empty();
-                    self.pending.push(Comment { lines, own_line, blank_before: self.newlines > 1, newline_after });
+                    self.pending.push(Comment { lines, own_line, blank_lines: self.blank_lines(), newline_after });
                     self.newlines = 0;
                     self.at_file_start = false;
                 }
@@ -635,8 +641,8 @@ impl<'a> Lexer<'a> {
         if let Some(p) = text.rfind('\n') {
             self.line_start = start + p + 1;
         }
-        let blank_before = self.newlines > 1;
-        self.pending.push(Comment { lines, own_line: true, blank_before, newline_after: true });
+        let blank_lines = self.blank_lines();
+        self.pending.push(Comment { lines, own_line: true, blank_lines, newline_after: true });
         self.newlines = 0;
         self.at_file_start = false;
     }
