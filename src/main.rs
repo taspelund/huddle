@@ -109,7 +109,12 @@ fn run_stdin(cli: &Cli) -> Result<bool> {
         None => Lang::from_path(&path).unwrap_or(Lang::SystemVerilog),
     };
     let loaded = config_for(cli, &path)?;
-    let name = path.display().to_string();
+    // Without --stdin-filepath, `path` is only where the config search
+    // starts, so messages name stdin instead.
+    let name = match &cli.stdin_filepath {
+        Some(p) => p.display().to_string(),
+        None => "<stdin>".to_string(),
+    };
     let out = format(&src, lang, &loaded.config).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     report_warnings(cli, &name, &out.warnings);
     if cli.strict && !out.warnings.is_empty() {
