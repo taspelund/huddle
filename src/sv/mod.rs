@@ -616,8 +616,13 @@ impl<'a> P<'a> {
         let last = &self.t[self.pos - 1];
         if self.at(";") {
             v.push(self.bump());
-        } else if self.t[start].kind == Kind::Macro && (last.kind == Kind::Macro || last.is(")")) {
-            // A macro call, such as `uvm_info(...), needs no semicolon.
+        } else if self.t[start].kind == Kind::Macro
+            && (last.kind == Kind::Macro || last.is(")"))
+            && (self.cur().own_line || self.at_eof())
+        {
+            // A macro call, such as `uvm_info(...), needs no semicolon. It
+            // must end its line, or `error "msg" would be a call to `error
+            // followed by a string.
         } else {
             return Err(());
         }
