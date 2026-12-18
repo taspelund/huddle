@@ -726,6 +726,31 @@ impl<'a> Builder<'a> {
         Ok((ty, dims))
     }
 
+    /// An argument or parameter value, which can be a type, as in
+    /// `uvm_config_db#(virtual bus_if)` or `$bits(logic [3:0])`.
+    fn expr_or_type(&mut self) -> Parsed<DocId> {
+        let t = self.cur();
+        // `bit'(x)` is a cast, which is an expression.
+        let is_type = t.kind == Kind::Keyword && TYPE_KEYWORDS.contains(&t.text.as_str()) && !self.nth(1).is("'");
+        if !is_type {
+            let e = self.expr()?;
+            return Ok(self.edoc(e));
+        }
+        let (ty, dims) = self.data_type()?;
+        let mut v = vec![ty.ok_or(())?];
+        // `virtual bus_if`: data_type takes a name as a type only when
+        // another name follows it.
+        if self.cur().kind == Kind::Ident {
+            v.push(self.sp());
+            v.push(self.bump());
+        }
+        if let Some(d) = dims {
+            v.push(self.sp());
+            v.push(d);
+        }
+        Ok(self.d.cat(v))
+    }
+
     /// `#(8, .W(2))`: the parameter values of a class or interface type.
     fn param_values(&mut self) -> Parsed<DocId> {
         let h = self.bump();
@@ -1274,8 +1299,7 @@ impl<'a> Builder<'a> {
                         let open = self.bump();
                         let mut v = vec![open];
                         if !self.at(")") {
-                            let e = self.expr()?;
-                            v.push(self.edoc(e));
+                            v.push(self.expr_or_type()?);
                         }
                         v.push(self.expect(")")?);
                         tight = true;
@@ -1288,8 +1312,7 @@ impl<'a> Builder<'a> {
                 // An empty positional connection.
                 vec![None]
             } else {
-                let e = self.expr()?;
-                vec![Some(self.edoc(e))]
+                vec![Some(self.expr_or_type()?)]
             };
             self.list_comma(&mut cells, end)?;
             if cells.iter().all(|c| c.is_none()) {
