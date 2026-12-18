@@ -40,7 +40,7 @@ const KEYWORDS: &[&str] = &[
 /// Directives that take the rest of the line (with `\` continuations).
 const LINE_DIRECTIVES: &[&str] = &[
     "define", "undef", "include", "timescale", "default_nettype", "line", "pragma",
-    "unconnected_drive", "begin_keywords", "end_keywords", "__FILE__", "__LINE__",
+    "unconnected_drive", "begin_keywords", "end_keywords",
 ];
 /// Directives followed by one identifier.
 const NAME_DIRECTIVES: &[&str] = &["ifdef", "ifndef", "elsif"];
@@ -713,6 +713,13 @@ mod tests {
     fn string_continued_after_crlf() {
         let t = lex_sv("s = \"a \\\r\n b\";\r\n").unwrap();
         assert_eq!(t[2].text, "\"a \\\r\n b\"");
+    }
+
+    #[test]
+    fn file_and_line_macros_are_not_line_directives() {
+        let t = lex_sv("x = `__LINE__; y = 1;").unwrap();
+        let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["x", "=", "`__LINE__", ";", "y", "=", "1", ";", ""]);
     }
 
     #[test]
