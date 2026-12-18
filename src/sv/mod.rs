@@ -1979,10 +1979,15 @@ impl<'a> Builder<'a> {
             head.push(self.sp());
             head.push(self.bump());
         }
-        // Return type, unless the name follows directly.
+        // Return type, unless the name follows directly. The name may be
+        // scoped, as in `cls::f`, and so may a return type, as in
+        // `function cls::t cls::f();`.
         let is_name = |t: &Token| t.kind == Kind::Ident || t.is("new");
-        let name_next = is_name(self.cur())
-            && (self.nth(1).is("(") || self.nth(1).is(";") || self.nth(1).is("::"));
+        let mut k = 1;
+        while self.nth(k).is("::") && is_name(self.nth(k + 1)) {
+            k += 2;
+        }
+        let name_next = is_name(self.cur()) && (self.nth(k).is("(") || self.nth(k).is(";"));
         if !name_next {
             let (ty, dims) = self.data_type()?;
             for c in [ty, dims].into_iter().flatten() {
