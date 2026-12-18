@@ -1157,7 +1157,18 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        let ty = self.type_cell()?;
+        let ty = if self.at("interface") {
+            // A generic interface port: `interface bus` or
+            // `interface.mp bus`.
+            let mut v = vec![self.bump()];
+            if self.at(".") {
+                v.push(self.bump());
+                v.push(self.ident()?);
+            }
+            Some(self.d.cat(v))
+        } else {
+            self.type_cell()?
+        };
         let (name, value) = self.declarator()?;
         let mut cells = vec![dir, ty];
         match value {
