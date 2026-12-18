@@ -406,6 +406,10 @@ impl<'a> Lexer<'a> {
         });
         self.newlines = 0;
         self.at_file_start = false;
+        // A string can span lines; columns after it count from its last.
+        if let Some(p) = self.src[start..end].rfind('\n') {
+            self.line_start = start + p + 1;
+        }
     }
 
     fn run(mut self) -> Result<Vec<Token>, LexError> {
@@ -449,6 +453,24 @@ impl<'a> Lexer<'a> {
                     self.at_file_start = false;
                 }
                 b'`' => self.directive_or_macro(start)?,
+                b'"' if self.sv && self.b[self.i..].starts_with(b"\"\"\"") => {
+                    // A SystemVerilog-2023 triple-quoted string, which may
+                    // span lines and hold unescaped quotes.
+                    self.i += 3;
+                    loop {
+                        match self.b.get(self.i) {
+                            None => return Err(self.err(start, "unterminated string")),
+                            Some(b'\\') => self.i += 2,
+                            Some(b'"') if self.b[self.i..].starts_with(b"\"\"\"") => {
+                                self.i += 3;
+                                break;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                    let t = self.src[start..self.i].to_string();
+                    self.push_token(Kind::Str, start, self.i, t);
+                }
                 b'"' => {
                     self.i += 1;
                     loop {
