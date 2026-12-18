@@ -2540,6 +2540,14 @@ impl<'a> Builder<'a> {
             }
             Kind::Keyword => match t.text.as_str() {
                 "null" | "this" | "super" | "default" => Ok(self.bump()),
+                // `local::x` names a member of the object being randomized
+                // from an inline constraint, rather than of the constraint's.
+                "local" if self.nth(1).is("::") => {
+                    let l = self.bump();
+                    let c = self.bump();
+                    let n = self.ident()?;
+                    Ok(self.d.cat(vec![l, c, n]))
+                }
                 // `binsof(cp) intersect {1, [4:7]}` selects bins of a cross.
                 "binsof" => {
                     let mut v = vec![self.bump(), self.paren_expr()?];
