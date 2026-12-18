@@ -1026,17 +1026,23 @@ impl<'a> Builder<'a> {
     fn ternary_arm(&mut self, c: Expr, q: DocId, a: Expr) -> DocId {
         let c = self.operand(c);
         let a = self.operand(a);
-        let before_q = self.space_or_break();
+        let q = self.space_or_break(q);
         let s = self.sp();
-        self.d.cat(vec![c, before_q, q, s, a])
+        self.d.cat(vec![c, q, s, a])
     }
 
-    /// A space, or a line break at continuation indent.
-    pub(crate) fn space_or_break(&mut self) -> DocId {
+    /// `next`, a token, after a space, or at the start of a line at
+    /// continuation indent. A comment on its own line in front of `next`
+    /// rules out the space: its line break would put the comment at the
+    /// outer indent.
+    pub(crate) fn space_or_break(&mut self, next: DocId) -> DocId {
         let s = self.sp();
+        let same = self.d.cat(vec![s, next]);
+        let same = self.d.flat(same);
         let b = self.d.brk();
-        let b = self.d.nest(self.cont, b);
-        self.d.alt(s, b)
+        let broken = self.d.cat(vec![b, next]);
+        let broken = self.d.nest(self.cont, broken);
+        self.d.alt(same, broken)
     }
 
     /// Keywords that open a block closed by an end keyword.

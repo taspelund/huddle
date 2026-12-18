@@ -935,9 +935,11 @@ impl<'a> Builder<'a> {
         // `waveform when condition else waveform ...`, where the last
         // waveform may have a condition without `else`.
         let mut waves = vec![self.waveform()?];
+        // Each condition, as its `when` and the rest.
         let mut conds = Vec::new();
         while self.at("when") {
-            let mut cond = vec![self.bump(), self.d.text(" ")];
+            let when = self.bump();
+            let mut cond = vec![self.d.text(" ")];
             let e = self.vexpr()?;
             cond.push(self.operand(e));
             let more = self.at("else");
@@ -945,7 +947,7 @@ impl<'a> Builder<'a> {
                 cond.push(self.sp());
                 cond.push(self.bump());
             }
-            conds.push(self.d.cat(cond));
+            conds.push((when, self.d.cat(cond)));
             if !more {
                 break;
             }
@@ -956,8 +958,9 @@ impl<'a> Builder<'a> {
             // `a`, `a when c`, or `a when c else b`: the parts fill lines.
             v.push(waves[0]);
             let mut rest = Vec::new();
-            for (k, cond) in conds.iter().enumerate() {
-                let parts = [Some(*cond), waves.get(k + 1).copied()];
+            for (k, &(when, cond)) in conds.iter().enumerate() {
+                let cond = self.d.cat(vec![when, cond]);
+                let parts = [Some(cond), waves.get(k + 1).copied()];
                 for part in parts.into_iter().flatten() {
                     let s = self.sp();
                     let b = self.d.brk();
@@ -975,9 +978,9 @@ impl<'a> Builder<'a> {
             let mut broken = Vec::new();
             for (k, wave) in waves.iter().enumerate() {
                 let alternative = match conds.get(k) {
-                    Some(cond) => {
-                        let b = self.space_or_break();
-                        self.d.cat(vec![*wave, b, *cond])
+                    Some(&(when, cond)) => {
+                        let when = self.space_or_break(when);
+                        self.d.cat(vec![*wave, when, cond])
                     }
                     None => *wave,
                 };
