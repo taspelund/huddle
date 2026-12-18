@@ -977,30 +977,44 @@ impl<'a> Builder<'a> {
                 }
                 ops.reverse();
                 let first = self.operand(cur);
-                if self.in_index > 0 && prec >= crate::sv::ADDITIVE_PREC {
-                    let mut v = vec![first];
-                    for (op, r) in ops {
-                        v.push(op.doc);
-                        // `v[a - -1]` cannot be written `v[a--1]`.
-                        if would_join(op.last, r.first_char(), self.vhdl) {
-                            v.push(self.sp());
-                        }
-                        v.push(self.edoc(r));
-                    }
-                    return self.d.cat(v);
+                // Each operator with the doc of its right operand, and
+                // whether the two must be spaced so they do not join.
+                let mut rights = Vec::new();
+                for (op, r) in ops {
+                    // `v[a - -1]` cannot be written `v[a--1]`.
+                    let joins = would_join(op.last, r.first_char(), self.vhdl);
+                    let d = self.edoc(r);
+                    rights.push((op.doc, d, joins));
                 }
                 let mut rest = Vec::new();
-                for (op, r) in ops {
+                for &(op, d, _) in &rights {
                     let s = self.sp();
                     let b = self.d.brk();
                     rest.push(self.d.alt(s, b));
-                    rest.push(op.doc);
+                    rest.push(op);
                     rest.push(self.sp());
-                    rest.push(self.operand(r));
+                    rest.push(self.d.keep_together(KEEP_TOGETHER, d));
                 }
                 let rest = self.d.cat(rest);
                 let rest = self.d.nest(self.cont, rest);
-                self.d.cat(vec![first, rest])
+                let spaced = self.d.cat(vec![first, rest]);
+                if self.in_index > 0 && prec >= crate::sv::ADDITIVE_PREC {
+                    // In an index, on one line without spaces, or spaced
+                    // and wrapped when nothing else makes it fit.
+                    let mut v = vec![first];
+                    for (op, d, joins) in rights {
+                        v.push(op);
+                        if joins {
+                            v.push(self.sp());
+                        }
+                        v.push(d);
+                    }
+                    let compact = self.d.cat(v);
+                    let compact = self.d.flat(compact);
+                    let spaced = self.d.keep_together(KEEP_TOGETHER, spaced);
+                    return self.d.alt(compact, spaced);
+                }
+                spaced
             }
             Expr::Ternary(c, q, a, colon, b) if matches!(*b, Expr::Ternary(..)) => self.ternary_chain(*c, q, *a, colon, *b),
             Expr::Ternary(c, q, a, colon, b) => {
