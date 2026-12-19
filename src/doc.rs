@@ -317,9 +317,9 @@ struct Ctx {
     ignore: bool,
 }
 
-/// What a chosen layout prints. Cheap to copy: only concatenations and
-/// rendered text are shared, so that the layouts of most docs, a word or
-/// a line break, allocate nothing.
+/// What a chosen layout prints. Cheap to copy: concatenations live in the
+/// arena of the top-level item (see `Item::cats`) and only rendered text
+/// is shared, so that building a layout allocates almost nothing.
 #[derive(Clone)]
 enum Print {
     Nil,
@@ -330,18 +330,8 @@ enum Print {
     Indent(u32),
     SpaceBeforeNext,
     Rendered(Rc<Rendered>),
-    Cat(Rc<(Print, Print)>),
-}
-
-impl Print {
-    /// `self` followed by `next`.
-    fn then(self, next: Print) -> Print {
-        match (self, next) {
-            (Print::Nil, b) => b,
-            (a, Print::Nil) => a,
-            (a, b) => Print::Cat(Rc::new((a, b))),
-        }
-    }
+    /// An index into `Item::cats`.
+    Cat(u32),
 }
 
 /// The output of a `Node::Separate`, rendered when it was resolved, with
@@ -381,7 +371,7 @@ impl Layout {
     }
 
     /// This layout followed by `next`.
-    fn then(self, next: Layout) -> Layout {
+    fn then(self, next: Layout, item: &Item) -> Layout {
         Layout {
             forced: self.forced + next.forced,
             overflow: self.overflow + next.overflow,
@@ -391,7 +381,7 @@ impl Layout {
             col: next.col,
             line: next.line,
             st: next.st,
-            print: self.print.then(next.print),
+            print: item.cat(self.print, next.print),
         }
     }
 }
@@ -439,16 +429,38 @@ pub struct Resolver<'a> {
     memo: FxHashMap<(DocId, Ctx), Frontier>,
     /// Whether `FitsOr` may take its second doc.
     fallbacks: bool,
-    /// The layouts of `Separate` docs, shared by every resolver of one
-    /// top-level item. They do not depend on `fallbacks`, so a doc tried
-    /// again with fallbacks reuses those of the docs inside it instead of
-    /// resolving them again, at each level of nesting. A `Separate` doc
-    /// also recurs in the choices around it, which this saves resolving
-    /// again too.
-    separate: &'a RefCell<FxHashMap<(DocId, Ctx), Frontier>>,
+    item: &'a Item,
 }
 
-type SeparateMemo = RefCell<FxHashMap<(DocId, Ctx), Frontier>>;
+/// What every resolver of one top-level item shares.
+#[derive(Default)]
+struct Item {
+    /// The layouts of `Separate` docs. They do not depend on `fallbacks`,
+    /// so a doc tried again with fallbacks reuses those of the docs inside
+    /// it instead of resolving them again, at each level of nesting. A
+    /// `Separate` doc also recurs in the choices around it, which this
+    /// saves resolving again too.
+    separate: RefCell<FxHashMap<(DocId, Ctx), Frontier>>,
+    /// The concatenations of the print trees of the item's layouts. Used
+    /// as a stack: once a `Separate` doc is rendered, the concatenations
+    /// made while resolving it are dropped together.
+    cats: RefCell<Vec<(Print, Print)>>,
+}
+
+impl Item {
+    /// `a` followed by `b`.
+    fn cat(&self, a: Print, b: Print) -> Print {
+        match (a, b) {
+            (Print::Nil, b) => b,
+            (a, Print::Nil) => a,
+            (a, b) => {
+                let mut cats = self.cats.borrow_mut();
+                cats.push((a, b));
+                Print::Cat(cats.len() as u32 - 1)
+            }
+        }
+    }
+}
 
 fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
     prune_in_place(&mut v);
@@ -482,22 +494,22 @@ fn prune_in_place(v: &mut Vec<Layout>) {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(doc: &'a Doc, width: u32, separate: &'a SeparateMemo, fallbacks: bool) -> Self {
-        Resolver { doc, width, memo: FxHashMap::default(), fallbacks, separate }
+    fn new(doc: &'a Doc, width: u32, item: &'a Item, fallbacks: bool) -> Self {
+        Resolver { doc, width, memo: FxHashMap::default(), fallbacks, item }
     }
 
     /// The best layout of `d`. It is first resolved without the
     /// fallbacks of `FitsOr`, and again with them only if that overflows:
     /// most docs fit without them, and trying them everywhere would make
     /// the resolver evaluate them in every layout it considers.
-    fn best(doc: &'a Doc, width: u32, separate: &'a SeparateMemo, d: DocId, ctx: Ctx) -> Option<Layout> {
-        let mut res = Resolver::new(doc, width, separate, false);
+    fn best(doc: &'a Doc, width: u32, item: &'a Item, d: DocId, ctx: Ctx) -> Option<Layout> {
+        let mut res = Resolver::new(doc, width, item, false);
         let best = res.eval(d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned();
         // Overflow in a `Separate` doc is already as small as it gets.
         if !doc.fallbacks[d as usize] || best.as_ref().is_some_and(|l| l.overflow == l.settled) {
             return best;
         }
-        let mut res = Resolver::new(doc, width, separate, true);
+        let mut res = Resolver::new(doc, width, item, true);
         res.eval(d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned()
     }
 
@@ -542,7 +554,7 @@ impl<'a> Resolver<'a> {
             print: Print::Text(id),
         };
         match pre {
-            Some(p) => p.then(l),
+            Some(p) => p.then(l, self.item),
             None => l,
         }
     }
@@ -577,7 +589,7 @@ impl<'a> Resolver<'a> {
                 let forced = if ctx.flat { n } else { 0 };
                 let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Print::Raw(id, ctx.col) };
                 Frontier::One(match pre {
-                    Some(p) => p.then(l),
+                    Some(p) => p.then(l, self.item),
                     None => l,
                 })
             }
@@ -594,7 +606,7 @@ impl<'a> Resolver<'a> {
                 let forced = if ctx.flat { n } else { 0 };
                 let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Print::Verbatim(id) };
                 Frontier::One(match pre {
-                    Some(p) => p.then(l),
+                    Some(p) => p.then(l, self.item),
                     None => l,
                 })
             }
@@ -628,7 +640,7 @@ impl<'a> Resolver<'a> {
                 let nl = Print::Nl(ctx.indent);
                 let mut print = nl.clone();
                 for _ in 1..lines {
-                    print = print.then(nl.clone());
+                    print = self.item.cat(print, nl.clone());
                 }
                 let forced = if ctx.flat { lines } else { 0 };
                 Frontier::One(Layout { forced, overflow: 0, settled: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print })
@@ -677,7 +689,7 @@ impl<'a> Resolver<'a> {
                                 col: m.col,
                                 line: m.line,
                                 st: m.st,
-                                print: l.print.clone().then(m.print.clone()),
+                                print: self.item.cat(l.print.clone(), m.print.clone()),
                             });
                         }
                     }
@@ -749,23 +761,29 @@ impl<'a> Resolver<'a> {
                 }
             }
             Node::Separate(d) => {
-                if let Some(f) = self.separate.borrow().get(&(id, ctx)) {
+                if let Some(f) = self.item.separate.borrow().get(&(id, ctx)) {
                     return f.clone();
                 }
-                let best = Resolver::best(self.doc, self.width, self.separate, *d, ctx);
+                let mark = self.item.cats.borrow().len();
+                let best = Resolver::best(self.doc, self.width, self.item, *d, ctx);
                 // Render the layout now, so that the module holds text
                 // rather than the layout tree of every entry. At the start
                 // of a line, the indent of the first text is still to be
                 // written, and that indent is the current column.
-                best.into_iter()
+                let f = best
+                    .into_iter()
                     .map(|l| {
                         let pending = if ctx.st == LineState::Bol { Some(ctx.col) } else { None };
                         let mut out = Renderer { doc: self.doc, s: String::new(), pending, space_before_next: false };
-                        out.render(&l.print);
+                        out.render(&l.print, &self.item.cats.borrow());
                         let rendered = Rendered { text: out.s, pending: out.pending, space_before_next: out.space_before_next };
                         Layout { settled: l.overflow, print: Print::Rendered(Rc::new(rendered)), ..l }
                     })
-                    .collect()
+                    .collect();
+                // Nothing refers to the concatenations made since `mark`
+                // now that the layout is rendered.
+                self.item.cats.borrow_mut().truncate(mark);
+                f
             }
         };
         let f = res;
@@ -773,7 +791,7 @@ impl<'a> Resolver<'a> {
             self.memo.insert((id, ctx), f.clone());
         }
         if matches!(node, Node::Separate(_)) {
-            self.separate.borrow_mut().insert((id, ctx), f.clone());
+            self.item.separate.borrow_mut().insert((id, ctx), f.clone());
         }
         f
     }
@@ -802,7 +820,8 @@ impl Renderer<'_> {
         self.s.push_str(t);
     }
 
-    fn render(&mut self, r: &Print) {
+    /// Renders `r`, whose concatenations are in `cats`.
+    fn render(&mut self, r: &Print, cats: &[(Print, Print)]) {
         let doc = self.doc;
         let mut stack = vec![r];
         while let Some(r) = stack.pop() {
@@ -858,9 +877,10 @@ impl Renderer<'_> {
                         self.pending = Some(*i);
                     }
                 }
-                Print::Cat(pair) => {
-                    stack.push(&pair.1);
-                    stack.push(&pair.0);
+                Print::Cat(i) => {
+                    let (a, b) = &cats[*i as usize];
+                    stack.push(b);
+                    stack.push(a);
                 }
             }
         }
@@ -880,9 +900,9 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
     for &item in items {
         // A fresh resolver per item keeps the memo small.
         let ctx = Ctx { col: 0, indent: 0, line: 0, base: 0, hang: 0, reserve: 0, flat: false, st: LineState::Bol, ignore: false };
-        let separate = RefCell::default();
-        let best = Resolver::best(doc, width, &separate, item, ctx).expect("a top-level item always has a layout");
-        out.render(&best.print);
+        let shared = Item::default();
+        let best = Resolver::best(doc, width, &shared, item, ctx).expect("a top-level item always has a layout");
+        out.render(&best.print, &shared.cats.borrow());
         // Every item ends its line.
         trim_trailing(&mut out.s);
         if !out.s.is_empty() && !out.s.ends_with('\n') {
