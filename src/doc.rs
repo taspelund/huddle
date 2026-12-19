@@ -7,6 +7,7 @@
 //! over (cost, column where the last line ends).
 
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 pub type DocId = u32;
@@ -72,8 +73,9 @@ pub enum Node {
     IgnoreOverflow(DocId),
     /// The layouts of the first doc that fit, with the text that must
     /// follow them on their line; if none does, the layouts of the
-    /// second. Cheaper than `Alt` where the second is only wanted when
-    /// the first cannot fit.
+    /// second. Only the first is tried until it overflows somewhere (see
+    /// `Resolver::best`), so the second costs nothing where it is not
+    /// needed.
     FitsOr(DocId, DocId),
     /// Only the cheapest layout of the doc, resolved on its own. For docs
     /// followed by a line break, which makes the cheapest layout the best
@@ -87,6 +89,8 @@ pub struct Doc {
     nodes: Vec<Node>,
     widths: Vec<u32>,
     heads: Vec<Head>,
+    /// Whether the doc holds a `FitsOr`, other than in a `Separate` doc.
+    fallbacks: Vec<bool>,
 }
 
 /// The text a doc starts with, up to where it may first break its line.
@@ -116,9 +120,26 @@ impl Doc {
             _ => 0,
         };
         let head = self.head_of(&n, w);
+        let f = |d: &DocId| self.fallbacks[*d as usize];
+        let fallbacks = match &n {
+            Node::FitsOr(..) => true,
+            Node::Separate(_) => false,
+            Node::Concat(v, _) => v.iter().any(f),
+            Node::Alt(a, b) => f(a) || f(b),
+            Node::Nest(_, d)
+            | Node::Hang(_, d)
+            | Node::Hung(d)
+            | Node::Align(d)
+            | Node::Flat(d)
+            | Node::Cost(_, d)
+            | Node::KeepTogether(_, d)
+            | Node::IgnoreOverflow(d) => f(d),
+            _ => false,
+        };
         self.nodes.push(n);
         self.widths.push(w);
         self.heads.push(head);
+        self.fallbacks.push(fallbacks);
         (self.nodes.len() - 1) as DocId
     }
 
@@ -327,6 +348,9 @@ struct Layout {
     /// How far text runs past the page width, plus a penalty for each line
     /// that does. Compared before `cost`.
     overflow: u32,
+    /// The part of `overflow` in `Separate` docs, which were resolved on
+    /// their own and lay out the same however the rest is resolved.
+    settled: u32,
     /// Line cost in half lines: 2 per line plus penalties.
     cost: i32,
     lines: u32,
@@ -347,6 +371,7 @@ impl Layout {
         Layout {
             forced: self.forced + next.forced,
             overflow: self.overflow + next.overflow,
+            settled: self.settled + next.settled,
             cost: self.cost + next.cost,
             lines: self.lines + next.lines,
             col: next.col,
@@ -363,7 +388,18 @@ pub struct Resolver<'a> {
     doc: &'a Doc,
     width: u32,
     memo: FxHashMap<(DocId, Ctx), Frontier>,
+    /// Whether `FitsOr` may take its second doc.
+    fallbacks: bool,
+    /// The layouts of `Separate` docs, shared by every resolver of one
+    /// top-level item. They do not depend on `fallbacks`, so a doc tried
+    /// again with fallbacks reuses those of the docs inside it instead of
+    /// resolving them again, at each level of nesting. A `Separate` doc
+    /// also recurs in the choices around it, which this saves resolving
+    /// again too.
+    separate: &'a RefCell<FxHashMap<(DocId, Ctx), Frontier>>,
 }
+
+type SeparateMemo = RefCell<FxHashMap<(DocId, Ctx), Frontier>>;
 
 fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
     if v.len() <= 1 {
@@ -392,8 +428,23 @@ fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
 }
 
 impl<'a> Resolver<'a> {
-    pub fn new(doc: &'a Doc, width: u32) -> Self {
-        Resolver { doc, width, memo: FxHashMap::default() }
+    fn new(doc: &'a Doc, width: u32, separate: &'a SeparateMemo, fallbacks: bool) -> Self {
+        Resolver { doc, width, memo: FxHashMap::default(), fallbacks, separate }
+    }
+
+    /// The best layout of `d`. It is first resolved without the
+    /// fallbacks of `FitsOr`, and again with them only if that overflows:
+    /// most docs fit without them, and trying them everywhere would make
+    /// the resolver evaluate them in every layout it considers.
+    fn best(doc: &'a Doc, width: u32, separate: &'a SeparateMemo, d: DocId, ctx: Ctx) -> Option<Layout> {
+        let mut res = Resolver::new(doc, width, separate, false);
+        let best = res.eval(d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned();
+        // Overflow in a `Separate` doc is already as small as it gets.
+        if !doc.fallbacks[d as usize] || best.as_ref().is_some_and(|l| l.overflow == l.settled) {
+            return best;
+        }
+        let mut res = Resolver::new(doc, width, separate, true);
+        res.eval(d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned()
     }
 
     fn overflow(&self, ctx: Ctx, start: u32, end: u32) -> u32 {
@@ -410,7 +461,7 @@ impl<'a> Resolver<'a> {
             return (None, ctx);
         }
         let forced = if ctx.flat { 1 } else { 0 };
-        let l = Layout { forced, overflow: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
+        let l = Layout { forced, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
         (Some(l), Ctx { col: ctx.indent, line: ctx.indent, st: LineState::Bol, ..ctx })
     }
 
@@ -431,7 +482,7 @@ impl<'a> Resolver<'a> {
                 // A separating space at the start of a line (or after a line
                 // comment) is not printed. Wider runs of spaces are
                 // alignment padding and stay.
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::Nil) }]
             }
             Node::Text(_) => {
                 let w = doc.widths[id as usize];
@@ -440,6 +491,7 @@ impl<'a> Resolver<'a> {
                 let mut l = Layout {
                     forced: 0,
                     overflow: self.overflow(ctx, ctx.col, end),
+                    settled: 0,
                     cost: 0,
                     lines: 0,
                     col: end,
@@ -463,7 +515,7 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
+                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -480,7 +532,7 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
+                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
                 vec![match pre {
                     Some(p) => p.then(l),
                     None => l,
@@ -488,15 +540,16 @@ impl<'a> Resolver<'a> {
             }
             Node::EndLine => {
                 let st = if ctx.st == LineState::Mid { LineState::Due } else { ctx.st };
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st, print: Rc::new(Print::Nil) }]
+                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st, print: Rc::new(Print::Nil) }]
             }
             Node::SpaceBeforeNext => {
-                vec![Layout { forced: 0, overflow: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
+                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
             }
             Node::Break { forced } => match ctx.st {
                 LineState::Bol => vec![Layout {
                     forced: 0,
                     overflow: 0,
+                    settled: 0,
                     cost: 0,
                     lines: 0,
                     col: ctx.indent,
@@ -506,7 +559,7 @@ impl<'a> Resolver<'a> {
                 }],
                 LineState::Mid if ctx.flat && !forced => vec![],
                 _ => {
-                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
+                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
                 }
             },
             Node::Blank(blank) => {
@@ -518,12 +571,13 @@ impl<'a> Resolver<'a> {
                     print = Rc::new(Print::Cat(print, nl.clone()));
                 }
                 let forced = if ctx.flat { lines } else { 0 };
-                vec![Layout { forced, overflow: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print }]
+                vec![Layout { forced, overflow: 0, settled: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print }]
             }
             Node::Concat(children, follows) => {
                 let mut cur = vec![Layout {
                     forced: 0,
                     overflow: 0,
+                    settled: 0,
                     cost: 0,
                     lines: 0,
                     col: ctx.col,
@@ -542,6 +596,7 @@ impl<'a> Resolver<'a> {
                             next.push(Layout {
                                 forced: l.forced + m.forced,
                                 overflow: l.overflow + m.overflow,
+                                settled: l.settled + m.settled,
                                 cost: l.cost + m.cost,
                                 lines: l.lines + m.lines,
                                 col: m.col,
@@ -613,12 +668,19 @@ impl<'a> Resolver<'a> {
                 let (a, b) = (*a, *b);
                 let width = self.width;
                 let fits = |l: &&Layout| l.overflow == 0 && (l.st != LineState::Mid || l.col + ctx.reserve <= width);
-                let fit: Vec<Layout> = self.eval(a, ctx).iter().filter(fits).cloned().collect();
-                if fit.is_empty() { self.eval(b, ctx).to_vec() } else { fit }
+                let first = self.eval(a, ctx);
+                if !self.fallbacks {
+                    first.to_vec()
+                } else {
+                    let fit: Vec<Layout> = first.iter().filter(fits).cloned().collect();
+                    if fit.is_empty() { self.eval(b, ctx).to_vec() } else { fit }
+                }
             }
             Node::Separate(d) => {
-                let mut own = Resolver::new(self.doc, self.width);
-                let best = own.eval(*d, ctx).iter().min_by_key(|l| (l.key(), l.col)).cloned();
+                if let Some(f) = self.separate.borrow().get(&(id, ctx)) {
+                    return f.clone();
+                }
+                let best = Resolver::best(self.doc, self.width, self.separate, *d, ctx);
                 // Render the layout now, so that the module holds text
                 // rather than the layout tree of every entry. At the start
                 // of a line, the indent of the first text is still to be
@@ -629,7 +691,7 @@ impl<'a> Resolver<'a> {
                         let mut out = Renderer { doc: self.doc, s: String::new(), pending, space_before_next: false };
                         out.render(&l.print);
                         let rendered = Rendered { text: out.s, pending: out.pending, space_before_next: out.space_before_next };
-                        Layout { print: Rc::new(Print::Rendered(rendered)), ..l }
+                        Layout { settled: l.overflow, print: Rc::new(Print::Rendered(rendered)), ..l }
                     })
                     .collect()
             }
@@ -637,6 +699,9 @@ impl<'a> Resolver<'a> {
         let f = Rc::new(res);
         if cacheable {
             self.memo.insert((id, ctx), f.clone());
+        }
+        if matches!(node, Node::Separate(_)) {
+            self.separate.borrow_mut().insert((id, ctx), f.clone());
         }
         f
     }
@@ -744,13 +809,9 @@ pub fn render_items(doc: &Doc, items: &[DocId], width: u32) -> String {
     let mut out = Renderer { doc, s: String::new(), pending: Some(0), space_before_next: false };
     for &item in items {
         // A fresh resolver per item keeps the memo small.
-        let mut res = Resolver::new(doc, width);
         let ctx = Ctx { col: 0, indent: 0, line: 0, base: 0, hang: 0, reserve: 0, flat: false, st: LineState::Bol, ignore: false };
-        let f = res.eval(item, ctx);
-        let best = f
-            .iter()
-            .min_by_key(|l| (l.key(), l.col))
-            .expect("a top-level item always has a layout");
+        let separate = RefCell::default();
+        let best = Resolver::best(doc, width, &separate, item, ctx).expect("a top-level item always has a layout");
         out.render(&best.print);
         // Every item ends its line.
         trim_trailing(&mut out.s);
