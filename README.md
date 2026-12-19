@@ -178,3 +178,7 @@ half a minute after the first clone.
 tabs at random places in each of those files and runs the same check at
 widths 20, 40 and 100. It takes about a minute, and saves the input of each
 failure so it can be reduced to a test case.
+
+## License
+
+BSD 3-Clause; see [LICENSE](LICENSE).

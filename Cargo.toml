@@ -2,6 +2,11 @@
 name = "huddle-fmt"
 version = "0.1.0"
 edition = "2024"
+description = "A SystemVerilog, Verilog and VHDL formatter"
+license = "BSD-3-Clause"
+repository = "https://github.com/taspelund/huddle"
+keywords = ["systemverilog", "verilog", "vhdl", "formatter", "hdl"]
+categories = ["command-line-utilities", "development-tools"]
 
 [lib]
 name = "huddle"
