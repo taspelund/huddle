@@ -430,6 +430,9 @@ pub struct Resolver<'a> {
     /// Whether `FitsOr` may take its second doc.
     fallbacks: bool,
     item: &'a Item,
+    /// Empty vectors for the frontiers of concatenations, so that they
+    /// are not allocated again for every one.
+    spare: Vec<Vec<Layout>>,
 }
 
 /// What every resolver of one top-level item shares.
@@ -495,7 +498,7 @@ fn prune_in_place(v: &mut Vec<Layout>) {
 
 impl<'a> Resolver<'a> {
     fn new(doc: &'a Doc, width: u32, item: &'a Item, fallbacks: bool) -> Self {
-        Resolver { doc, width, memo: FxHashMap::default(), fallbacks, item }
+        Resolver { doc, width, memo: FxHashMap::default(), fallbacks, item, spare: Vec::new() }
     }
 
     /// The best layout of `d`. It is first resolved without the
@@ -646,7 +649,8 @@ impl<'a> Resolver<'a> {
                 Frontier::One(Layout { forced, overflow: 0, settled: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print })
             }
             Node::Concat(children, follows) => {
-                let mut cur = vec![Layout {
+                let mut cur = self.spare.pop().unwrap_or_default();
+                cur.push(Layout {
                     forced: 0,
                     overflow: 0,
                     settled: 0,
@@ -656,8 +660,8 @@ impl<'a> Resolver<'a> {
                     line: ctx.line,
                     st: ctx.st,
                     print: Print::Nil,
-                }];
-                let mut next = Vec::new();
+                });
+                let mut next = self.spare.pop().unwrap_or_default();
                 for (&c, after) in children.iter().zip(follows.iter()) {
                     // The start of the children after it, and if none of
                     // those may break, what follows this doc.
@@ -699,7 +703,17 @@ impl<'a> Resolver<'a> {
                         break;
                     }
                 }
-                cur.into()
+                next.clear();
+                self.spare.push(next);
+                // A frontier of more than one layout keeps its vector.
+                match cur.len() {
+                    0 | 1 => {
+                        let f = cur.pop().map_or(Frontier::Empty, Frontier::One);
+                        self.spare.push(cur);
+                        f
+                    }
+                    _ => cur.into(),
+                }
             }
             Node::Alt(a, b) => {
                 let (a, b) = (*a, *b);
