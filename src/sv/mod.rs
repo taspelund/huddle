@@ -1169,16 +1169,24 @@ impl<'a> Builder<'a> {
         let mut v = vec![self.bump(), self.sp()];
         self.expr_list(&mut v)?;
         if self.at("iff") {
+            // A comment on its own line in front of `iff` takes the line
+            // break, which keeps it at the indent a first pass that
+            // wrapped here put it at.
+            let comment_line = self.cur().leading.first().is_some_and(|c| c.own_line);
             let s = self.sp();
             let kw = self.bump();
             let s2 = self.sp();
             let cond = self.paren_expr()?;
             let iff = self.d.cat(vec![kw, s2, cond]);
-            let same = self.d.cat(vec![s, iff]);
             let b = self.d.brk();
             let next = self.d.cat(vec![b, iff]);
             let next = self.nest_block(next);
-            v.push(self.d.alt(same, next));
+            if comment_line {
+                v.push(next);
+            } else {
+                let same = self.d.cat(vec![s, iff]);
+                v.push(self.d.alt(same, next));
+            }
         }
         if self.at(";") {
             v.push(self.bump());
