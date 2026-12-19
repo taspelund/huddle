@@ -13,6 +13,13 @@
 //!   reports how much of the corpus hdlfmt formats: files with code kept
 //!   as written, and output lines whose code, not counting a trailing
 //!   comment, is longer than the width.
+//! - **compete**: hdlfmt next to Verible, slang-format and VSG on the
+//!   corpus, each run as a process per file. It runs only when a filter
+//!   starts with "compete", since it needs those tools on PATH and takes
+//!   a few minutes, and it is not part of a baseline. Files another tool
+//!   cannot parse are counted and timed apart from the rest: Verible and
+//!   slang-format return such files unchanged, quickly and with exit
+//!   status 0.
 //! - Any argument that does not start with `--` selects benchmarks whose
 //!   names contain it.
 //!
@@ -20,6 +27,7 @@
 //!
 //!   cargo bench --bench format [-- [FILTER] [--save-baseline NAME]
 //!       [--baseline NAME] [--check]]
+//!   cargo bench --bench format -- compete[/PROJECT[/TOOL]]
 //!
 //! Times are the fastest of several runs, which varies least with other
 //! load on the machine.
@@ -34,7 +42,9 @@
 use hdlfmt::config::Config;
 use hdlfmt::{Lang, format};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// A time this much slower than the baseline fails `--check`.
@@ -292,15 +302,25 @@ fn hdl_files(dir: &Path, out: &mut Vec<(PathBuf, Lang)>) {
     }
 }
 
-fn run_corpus(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
+/// The project directories in the corpus, sorted.
+fn corpus_projects() -> Vec<PathBuf> {
     let dir = corpus_dir();
     let Ok(entries) = std::fs::read_dir(&dir) else {
         println!("\ncorpus: {} not found; run scripts/corpus.sh to clone it", dir.display());
-        return;
+        return Vec::new();
     };
     let mut projects: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     projects.sort();
-    projects.retain(|p| selected(args, &format!("corpus/{}", p.file_name().unwrap().to_string_lossy())));
+    projects
+}
+
+fn project_name(project: &Path) -> String {
+    project.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+fn run_corpus(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
+    let mut projects = corpus_projects();
+    projects.retain(|p| selected(args, &format!("corpus/{}", project_name(p))));
     if projects.is_empty() {
         return;
     }
@@ -310,7 +330,7 @@ fn run_corpus(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
     );
     let cfg = Config::default();
     for project in projects {
-        let name = format!("corpus/{}", project.file_name().unwrap().to_string_lossy());
+        let name = format!("corpus/{}", project_name(&project));
         let mut files = Vec::new();
         hdl_files(&project, &mut files);
         files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -364,6 +384,236 @@ fn run_corpus(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
         results.insert(format!("{name}/overlong_lines"), overlong as f64);
         if errors > 0 {
             problems.push(format!("{name}: {errors} files hit an internal error"));
+        }
+    }
+}
+
+/// A formatter run as its own process, one file at a time.
+struct Tool {
+    name: &'static str,
+    program: String,
+    /// Formats VHDL files; otherwise Verilog and SystemVerilog files.
+    vhdl: bool,
+    /// Reads the file on stdin; otherwise it rewrites a copy in place.
+    stdin: bool,
+    /// The arguments for one file.
+    args: fn(&Path) -> Vec<String>,
+    /// Whether a run formatted the file. Some tools exit with 0 after
+    /// failing to parse a file, so each tool needs its own check.
+    formatted: fn(&Output) -> bool,
+}
+
+fn hdlfmt_tool() -> Tool {
+    Tool {
+        name: "hdlfmt",
+        program: env!("CARGO_BIN_EXE_hdlfmt").to_string(),
+        vhdl: false,
+        stdin: true,
+        args: |p| vec!["--stdin-filepath".into(), p.display().to_string()],
+        // Code hdlfmt cannot parse is kept as written with a warning, and
+        // the rest of the file is formatted, so only an error counts.
+        formatted: |out| out.status.success(),
+    }
+}
+
+fn other_tools() -> Vec<Tool> {
+    // Both print their parse errors, return the input unchanged and exit
+    // with 0. Verible does the same when its own output does not parse.
+    let quiet = |out: &Output| out.status.success() && out.stderr.is_empty();
+    vec![
+        Tool {
+            name: "verible",
+            program: "verible-verilog-format".into(),
+            vhdl: false,
+            stdin: true,
+            args: |_| vec!["-".into()],
+            formatted: quiet,
+        },
+        Tool {
+            name: "slang-format",
+            program: "slang-format".into(),
+            vhdl: false,
+            stdin: true,
+            args: |p| vec!["--assume-filename".into(), p.display().to_string(), "-".into()],
+            formatted: quiet,
+        },
+        Tool {
+            name: "vsg",
+            program: "vsg".into(),
+            vhdl: true,
+            stdin: false,
+            args: |p| vec!["-f".into(), p.display().to_string(), "--fix".into()],
+            // VSG exits with 1 both when style violations remain after
+            // fixing and when it cannot parse the file; only the second
+            // prints this.
+            formatted: |out| {
+                let needle = b"Error while processing";
+                let failed = |s: &[u8]| s.windows(needle.len()).any(|w| w == needle);
+                matches!(out.status.code(), Some(0 | 1)) && !failed(&out.stdout) && !failed(&out.stderr)
+            },
+        },
+    ]
+}
+
+/// The first line `--version` prints, or None if the program is not
+/// installed.
+fn version(tool: &Tool) -> Option<String> {
+    let out = Command::new(&tool.program).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    Some(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").replace('\t', " "))
+}
+
+/// Runs `tool` on one file up to three times, stopping early once the
+/// runs add up to half a second, and returns the fastest time and whether
+/// the tool formatted the file.
+fn run_tool(tool: &Tool, path: &Path, src: &[u8]) -> (Duration, bool) {
+    let copy = std::env::temp_dir().join(format!("hdlfmt-bench-{}.{}", tool.name, path.extension().unwrap().to_string_lossy()));
+    let (mut best, mut total, mut formatted) = (Duration::MAX, Duration::ZERO, false);
+    for _ in 0..3 {
+        let input = if tool.stdin {
+            path.to_path_buf()
+        } else {
+            std::fs::write(&copy, src).unwrap();
+            copy.clone()
+        };
+        let mut command = Command::new(&tool.program);
+        command
+            .args((tool.args)(&input))
+            .stdin(if tool.stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let start = Instant::now();
+        let mut child = command.spawn().unwrap_or_else(|e| panic!("running {}: {e}", tool.program));
+        // Write stdin from another thread, so that a tool that writes
+        // output before reading all of its input cannot block on a full pipe.
+        let out = std::thread::scope(|s| {
+            if let Some(mut stdin) = child.stdin.take() {
+                s.spawn(move || stdin.write_all(src));
+            }
+            child.wait_with_output().unwrap()
+        });
+        let t = start.elapsed();
+        formatted = (tool.formatted)(&out);
+        best = best.min(t);
+        total += t;
+        if total > Duration::from_millis(500) {
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&copy);
+    (best, formatted)
+}
+
+/// One tool's results on a set of files, next to hdlfmt's.
+#[derive(Default)]
+struct Comparison {
+    /// Files both formatted, and each one's time on them.
+    both: usize,
+    hdlfmt_time: Duration,
+    other_time: Duration,
+    /// Files the other tool did not format, and its time on them.
+    other_failed: usize,
+    other_failed_time: Duration,
+    hdlfmt_failed: usize,
+}
+
+impl Comparison {
+    fn add(&mut self, other: &Comparison) {
+        self.both += other.both;
+        self.hdlfmt_time += other.hdlfmt_time;
+        self.other_time += other.other_time;
+        self.other_failed += other.other_failed;
+        self.other_failed_time += other.other_failed_time;
+        self.hdlfmt_failed += other.hdlfmt_failed;
+    }
+
+    fn print(&self, name: &str) {
+        let ratio = match self.both {
+            0 => "-".to_string(),
+            _ => format!("{:.1}x", self.other_time.as_secs_f64() / self.hdlfmt_time.as_secs_f64()),
+        };
+        println!(
+            "{name:<34} {:>6} {:>10} {:>10} {:>8} {:>9} {:>10} {:>9}",
+            self.both,
+            show(self.hdlfmt_time),
+            show(self.other_time),
+            ratio,
+            self.other_failed,
+            if self.other_failed == 0 { "-".to_string() } else { show(self.other_failed_time) },
+            self.hdlfmt_failed,
+        );
+    }
+}
+
+/// Times hdlfmt and other formatters on the corpus, one process per file,
+/// as an editor runs them. Only files both format count towards the
+/// times; files the other tool fails on are counted and timed separately,
+/// since a tool that gives up on a file returns quickly.
+fn run_compete(args: &Args) {
+    if !args.filters.iter().any(|f| f.starts_with("compete")) {
+        return;
+    }
+    let hdlfmt = hdlfmt_tool();
+    let mut tools = Vec::new();
+    println!("\ncompeting formatters:");
+    for tool in other_tools() {
+        match version(&tool) {
+            Some(v) => {
+                println!("  {:<14} {v}", tool.name);
+                tools.push(tool);
+            }
+            None => println!("  {:<14} {} not found on PATH; skipped", tool.name, tool.program),
+        }
+    }
+    println!(
+        "\n{:<34} {:>6} {:>10} {:>10} {:>8} {:>9} {:>10} {:>9}",
+        "compete", "files", "hdlfmt", "other", "ratio", "failed", "time", "ours fail"
+    );
+    let mut totals: Vec<Comparison> = tools.iter().map(|_| Comparison::default()).collect();
+    for project in corpus_projects() {
+        let name = project_name(&project);
+        let selected_tools: Vec<usize> =
+            (0..tools.len()).filter(|&i| selected(args, &format!("compete/{name}/{}", tools[i].name))).collect();
+        if selected_tools.is_empty() {
+            continue;
+        }
+        let mut files = Vec::new();
+        hdl_files(&project, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        // hdlfmt's result on each file, shared by every tool for its language.
+        let mut ours: Vec<Option<(Duration, bool)>> = vec![None; files.len()];
+        for &i in &selected_tools {
+            let tool = &tools[i];
+            let mut c = Comparison::default();
+            for (k, (path, lang)) in files.iter().enumerate() {
+                if (*lang == Lang::Vhdl) != tool.vhdl {
+                    continue;
+                }
+                let src = std::fs::read(path).unwrap();
+                let (our_time, we_formatted) = *ours[k].get_or_insert_with(|| run_tool(&hdlfmt, path, &src));
+                let (their_time, they_formatted) = run_tool(tool, path, &src);
+                if !we_formatted {
+                    c.hdlfmt_failed += 1;
+                }
+                if !they_formatted {
+                    c.other_failed += 1;
+                    c.other_failed_time += their_time;
+                }
+                if we_formatted && they_formatted {
+                    c.both += 1;
+                    c.hdlfmt_time += our_time;
+                    c.other_time += their_time;
+                }
+            }
+            if c.both + c.other_failed + c.hdlfmt_failed > 0 {
+                c.print(&format!("compete/{name}/{}", tool.name));
+                totals[i].add(&c);
+            }
+        }
+    }
+    for (tool, total) in tools.iter().zip(&totals) {
+        if total.both + total.other_failed + total.hdlfmt_failed > 0 {
+            total.print(&format!("compete/all/{}", tool.name));
         }
     }
 }
@@ -439,6 +689,7 @@ fn main() {
     let mut problems = Vec::new();
     run_scaling(&args, &mut results, &mut problems);
     run_corpus(&args, &mut results, &mut problems);
+    run_compete(&args);
     if let Some(name) = &args.baseline {
         compare(name, &results, &mut problems);
     }

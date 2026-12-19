@@ -150,6 +150,15 @@ written and lines whose code runs past the width. `cargo bench --
 NAME --check` fails if anything got more than 25% slower, grows faster
 than linearly, or formats less of the corpus than before.
 
+`cargo bench -- compete` times hdlfmt next to Verible
+(`verible-verilog-format`), `slang-format` and VSG (`vsg`) on the corpus,
+running each tool once per file as an editor would. Tools missing from
+`PATH` are skipped. Times count only the files both tools format. Files
+another tool cannot parse are counted and timed apart, because Verible and
+slang-format return them unchanged with exit status 0. This group takes
+several minutes, mostly in VSG. It doesn't run by default and isn't saved
+in baselines.
+
 `scripts/check.sh` runs everything: tests, clippy with warnings as errors,
 `corpus.sh`, the invariants on the corpus, `fuzz.py`, and the benchmarks
 against a saved baseline. It takes a few minutes; `--quick` runs only the
