@@ -317,7 +317,10 @@ struct Ctx {
     ignore: bool,
 }
 
-/// What a chosen layout prints.
+/// What a chosen layout prints. Cheap to copy: only concatenations and
+/// rendered text are shared, so that the layouts of most docs, a word or
+/// a line break, allocate nothing.
+#[derive(Clone)]
 enum Print {
     Nil,
     Text(DocId),
@@ -326,8 +329,19 @@ enum Print {
     Nl(u32),
     Indent(u32),
     SpaceBeforeNext,
-    Rendered(Rendered),
-    Cat(Rc<Print>, Rc<Print>),
+    Rendered(Rc<Rendered>),
+    Cat(Rc<(Print, Print)>),
+}
+
+impl Print {
+    /// `self` followed by `next`.
+    fn then(self, next: Print) -> Print {
+        match (self, next) {
+            (Print::Nil, b) => b,
+            (a, Print::Nil) => a,
+            (a, b) => Print::Cat(Rc::new((a, b))),
+        }
+    }
 }
 
 /// The output of a `Node::Separate`, rendered when it was resolved, with
@@ -358,7 +372,7 @@ struct Layout {
     /// `Ctx::line` at the end.
     line: u32,
     st: LineState,
-    print: Rc<Print>,
+    print: Print,
 }
 
 impl Layout {
@@ -377,12 +391,47 @@ impl Layout {
             col: next.col,
             line: next.line,
             st: next.st,
-            print: Rc::new(Print::Cat(self.print, next.print)),
+            print: self.print.then(next.print),
         }
     }
 }
 
-type Frontier = Rc<Vec<Layout>>;
+/// The layouts of a doc in one context that no other layout beats. Most
+/// docs have exactly one, which is kept inline; more are shared, because
+/// the memo and the docs around a doc hold the same set.
+#[derive(Clone)]
+enum Frontier {
+    Empty,
+    One(Layout),
+    Many(Rc<Vec<Layout>>),
+}
+
+impl std::ops::Deref for Frontier {
+    type Target = [Layout];
+    fn deref(&self) -> &[Layout] {
+        match self {
+            Frontier::Empty => &[],
+            Frontier::One(l) => std::slice::from_ref(l),
+            Frontier::Many(v) => v,
+        }
+    }
+}
+
+impl FromIterator<Layout> for Frontier {
+    fn from_iter<I: IntoIterator<Item = Layout>>(it: I) -> Frontier {
+        it.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl From<Vec<Layout>> for Frontier {
+    fn from(mut v: Vec<Layout>) -> Frontier {
+        match v.len() {
+            0 => Frontier::Empty,
+            1 => Frontier::One(v.pop().unwrap()),
+            _ => Frontier::Many(Rc::new(v)),
+        }
+    }
+}
 
 pub struct Resolver<'a> {
     doc: &'a Doc,
@@ -402,29 +451,34 @@ pub struct Resolver<'a> {
 type SeparateMemo = RefCell<FxHashMap<(DocId, Ctx), Frontier>>;
 
 fn prune(mut v: Vec<Layout>) -> Vec<Layout> {
+    prune_in_place(&mut v);
+    v
+}
+
+/// Keeps, for each line state, only the layouts that cost less than every
+/// layout ending further left.
+fn prune_in_place(v: &mut Vec<Layout>) {
     if v.len() <= 1 {
-        return v;
+        return;
     }
     v.sort_by(|a, b| {
         (a.st, a.col, a.key()).cmp(&(b.st, b.col, b.key()))
     });
-    let mut out: Vec<Layout> = Vec::with_capacity(v.len().min(8));
     let mut best: Option<(LineState, (u32, u32, i32))> = None;
-    for l in v {
+    v.retain(|l| {
         let keep = match best {
             Some((st, k)) if st == l.st => l.key() < k,
             _ => true,
         };
         if keep {
             best = Some((l.st, l.key()));
-            out.push(l);
         }
+        keep
+    });
+    if v.len() > MAX_FRONTIER {
+        v.sort_by_key(|l| l.key());
+        v.truncate(MAX_FRONTIER);
     }
-    if out.len() > MAX_FRONTIER {
-        out.sort_by_key(|l| l.key());
-        out.truncate(MAX_FRONTIER);
-    }
-    out
 }
 
 impl<'a> Resolver<'a> {
@@ -461,8 +515,36 @@ impl<'a> Resolver<'a> {
             return (None, ctx);
         }
         let forced = if ctx.flat { 1 } else { 0 };
-        let l = Layout { forced, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) };
+        let l = Layout { forced, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Print::Nl(ctx.indent) };
         (Some(l), Ctx { col: ctx.indent, line: ctx.indent, st: LineState::Bol, ..ctx })
+    }
+
+    /// The one layout of the text node `id`, whose text is `t`.
+    fn text(&self, id: DocId, t: &str, ctx: Ctx) -> Layout {
+        if ctx.st != LineState::Mid && t == " " {
+            // A separating space at the start of a line (or after a line
+            // comment) is not printed. Wider runs of spaces are alignment
+            // padding and stay.
+            return Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Print::Nil };
+        }
+        let w = self.doc.widths[id as usize];
+        let (pre, ctx) = self.due_newline(ctx);
+        let end = ctx.col + w;
+        let l = Layout {
+            forced: 0,
+            overflow: self.overflow(ctx, ctx.col, end),
+            settled: 0,
+            cost: 0,
+            lines: 0,
+            col: end,
+            line: ctx.line,
+            st: if w == 0 { ctx.st } else { LineState::Mid },
+            print: Print::Text(id),
+        };
+        match pre {
+            Some(p) => p.then(l),
+            None => l,
+        }
     }
 
     fn eval(&mut self, id: DocId, ctx: Ctx) -> Frontier {
@@ -477,33 +559,11 @@ impl<'a> Resolver<'a> {
                 return f.clone();
             }
         let doc = self.doc;
-        let res: Vec<Layout> = match &doc.nodes[id as usize] {
-            Node::Text(t) if ctx.st != LineState::Mid && &**t == " " => {
-                // A separating space at the start of a line (or after a line
-                // comment) is not printed. Wider runs of spaces are
-                // alignment padding and stay.
-                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::Nil) }]
-            }
-            Node::Text(_) => {
-                let w = doc.widths[id as usize];
-                let (pre, ctx) = self.due_newline(ctx);
-                let end = ctx.col + w;
-                let mut l = Layout {
-                    forced: 0,
-                    overflow: self.overflow(ctx, ctx.col, end),
-                    settled: 0,
-                    cost: 0,
-                    lines: 0,
-                    col: end,
-                    line: ctx.line,
-                    st: if w == 0 { ctx.st } else { LineState::Mid },
-                    print: Rc::new(Print::Text(id)),
-                };
-                if let Some(p) = pre {
-                    l = p.then(l);
-                }
-                vec![l]
-            }
+        // Wrappers that only change the context return the frontier of
+        // the doc inside as it is. They are not cached, so they return
+        // before the memo.
+        let res: Frontier = match &doc.nodes[id as usize] {
+            Node::Text(t) => Frontier::One(self.text(id, t, ctx)),
             Node::Raw(lines) => {
                 let (pre, ctx) = self.due_newline(ctx);
                 let mut overflow = 0;
@@ -515,11 +575,11 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Raw(id, ctx.col)) };
-                vec![match pre {
+                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { (ctx.col as i32 + lines[n as usize].0).max(0) as u32 } else { ctx.line }, st: LineState::Mid, print: Print::Raw(id, ctx.col) };
+                Frontier::One(match pre {
                     Some(p) => p.then(l),
                     None => l,
-                }]
+                })
             }
             Node::Verbatim(lines) => {
                 let (pre, ctx) = self.due_newline(ctx);
@@ -532,21 +592,21 @@ impl<'a> Resolver<'a> {
                 }
                 let n = lines.len() as u32 - 1;
                 let forced = if ctx.flat { n } else { 0 };
-                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Rc::new(Print::Verbatim(id)) };
-                vec![match pre {
+                let l = Layout { forced, overflow, settled: 0, cost: 2 * n as i32, lines: n, col: end, line: if n > 0 { 0 } else { ctx.line }, st: LineState::Mid, print: Print::Verbatim(id) };
+                Frontier::One(match pre {
                     Some(p) => p.then(l),
                     None => l,
-                }]
+                })
             }
             Node::EndLine => {
                 let st = if ctx.st == LineState::Mid { LineState::Due } else { ctx.st };
-                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st, print: Rc::new(Print::Nil) }]
+                Frontier::One(Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st, print: Print::Nil })
             }
             Node::SpaceBeforeNext => {
-                vec![Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Rc::new(Print::SpaceBeforeNext) }]
+                Frontier::One(Layout { forced: 0, overflow: 0, settled: 0, cost: 0, lines: 0, col: ctx.col, line: ctx.line, st: ctx.st, print: Print::SpaceBeforeNext })
             }
             Node::Break { forced } => match ctx.st {
-                LineState::Bol => vec![Layout {
+                LineState::Bol => Frontier::One(Layout {
                     forced: 0,
                     overflow: 0,
                     settled: 0,
@@ -555,23 +615,23 @@ impl<'a> Resolver<'a> {
                     col: ctx.indent,
                     line: ctx.indent,
                     st: LineState::Bol,
-                    print: Rc::new(Print::Indent(ctx.indent)),
-                }],
-                LineState::Mid if ctx.flat && !forced => vec![],
+                    print: Print::Indent(ctx.indent),
+                }),
+                LineState::Mid if ctx.flat && !forced => Frontier::Empty,
                 _ => {
-                    vec![Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Rc::new(Print::Nl(ctx.indent)) }]
+                    Frontier::One(Layout { forced: if ctx.flat { 1 } else { 0 }, overflow: 0, settled: 0, cost: 2, lines: 1, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print: Print::Nl(ctx.indent) })
                 }
             },
             Node::Blank(blank) => {
                 // At the start of a line, the line break is already taken.
                 let lines = if ctx.st == LineState::Bol { *blank } else { *blank + 1 };
-                let nl = Rc::new(Print::Nl(ctx.indent));
+                let nl = Print::Nl(ctx.indent);
                 let mut print = nl.clone();
                 for _ in 1..lines {
-                    print = Rc::new(Print::Cat(print, nl.clone()));
+                    print = print.then(nl.clone());
                 }
                 let forced = if ctx.flat { lines } else { 0 };
-                vec![Layout { forced, overflow: 0, settled: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print }]
+                Frontier::One(Layout { forced, overflow: 0, settled: 0, cost: 2 * lines as i32, lines, col: ctx.indent, line: ctx.indent, st: LineState::Bol, print })
             }
             Node::Concat(children, follows) => {
                 let mut cur = vec![Layout {
@@ -583,16 +643,31 @@ impl<'a> Resolver<'a> {
                     col: ctx.col,
                     line: ctx.line,
                     st: ctx.st,
-                    print: Rc::new(Print::Nil),
+                    print: Print::Nil,
                 }];
+                let mut next = Vec::new();
                 for (&c, after) in children.iter().zip(follows.iter()) {
                     // The start of the children after it, and if none of
                     // those may break, what follows this doc.
                     let reserve = after.then(Head { width: ctx.reserve, breaks: true }).width;
-                    let mut next = Vec::new();
+                    next.clear();
                     for l in &cur {
-                        let f = self.eval(c, Ctx { col: l.col, line: l.line, st: l.st, reserve, ..ctx });
-                        for m in f.iter() {
+                        let cctx = Ctx { col: l.col, line: l.line, st: l.st, reserve, ..ctx };
+                        // Text, most of every doc, has one layout, which
+                        // needs no frontier of its own.
+                        let text;
+                        let f;
+                        let ms: &[Layout] = match &doc.nodes[c as usize] {
+                            Node::Text(t) => {
+                                text = [self.text(c, t, cctx)];
+                                &text
+                            }
+                            _ => {
+                                f = self.eval(c, cctx);
+                                &f
+                            }
+                        };
+                        for m in ms {
                             next.push(Layout {
                                 forced: l.forced + m.forced,
                                 overflow: l.overflow + m.overflow,
@@ -602,50 +677,47 @@ impl<'a> Resolver<'a> {
                                 col: m.col,
                                 line: m.line,
                                 st: m.st,
-                                print: match (&*l.print, &*m.print) {
-                                    (Print::Nil, _) => m.print.clone(),
-                                    (_, Print::Nil) => l.print.clone(),
-                                    _ => Rc::new(Print::Cat(l.print.clone(), m.print.clone())),
-                                },
+                                print: l.print.clone().then(m.print.clone()),
                             });
                         }
                     }
-                    cur = prune(next);
+                    prune_in_place(&mut next);
+                    std::mem::swap(&mut cur, &mut next);
                     if cur.is_empty() {
                         break;
                     }
                 }
-                cur
+                cur.into()
             }
             Node::Alt(a, b) => {
                 let (a, b) = (*a, *b);
                 let mut v: Vec<Layout> = self.eval(a, ctx).to_vec();
                 v.extend(self.eval(b, ctx).iter().cloned());
-                prune(v)
+                prune(v).into()
             }
             Node::Nest(n, d) => {
                 let d = *d;
-                self.eval(d, Ctx { indent: ctx.indent + n, base: ctx.indent + n, ..ctx }).to_vec()
+                return self.eval(d, Ctx { indent: ctx.indent + n, base: ctx.indent + n, ..ctx });
             }
             Node::Align(d) => {
                 let d = *d;
                 // After a line comment, the next text starts a new line at
                 // the current indent, so that is where it aligns.
                 let indent = if ctx.st == LineState::Due { ctx.indent } else { ctx.col };
-                self.eval(d, Ctx { indent, line: indent, base: indent, ..ctx }).to_vec()
+                return self.eval(d, Ctx { indent, line: indent, base: indent, ..ctx });
             }
             Node::Hang(n, d) => {
                 let d = *d;
                 let line = if ctx.st == LineState::Due { ctx.indent } else { ctx.line };
-                self.eval(d, Ctx { hang: ctx.base.max(line) + n, ..ctx }).to_vec()
+                return self.eval(d, Ctx { hang: ctx.base.max(line) + n, ..ctx });
             }
             Node::Hung(d) => {
                 let d = *d;
-                self.eval(d, Ctx { indent: ctx.hang, ..ctx }).to_vec()
+                return self.eval(d, Ctx { indent: ctx.hang, ..ctx });
             }
             Node::Flat(d) => {
                 let d = *d;
-                self.eval(d, Ctx { flat: true, ..ctx }).to_vec()
+                return self.eval(d, Ctx { flat: true, ..ctx });
             }
             Node::Cost(c, d) => {
                 let (c, d) = (*c, *d);
@@ -658,11 +730,11 @@ impl<'a> Resolver<'a> {
                     .iter()
                     .map(|l| Layout { cost: l.cost + if l.lines > 0 { c } else { 0 }, ..l.clone() })
                     .collect();
-                prune(v)
+                prune(v).into()
             }
             Node::IgnoreOverflow(d) => {
                 let d = *d;
-                self.eval(d, Ctx { ignore: true, ..ctx }).to_vec()
+                return self.eval(d, Ctx { ignore: true, ..ctx });
             }
             Node::FitsOr(a, b) => {
                 let (a, b) = (*a, *b);
@@ -670,10 +742,10 @@ impl<'a> Resolver<'a> {
                 let fits = |l: &&Layout| l.overflow == 0 && (l.st != LineState::Mid || l.col + ctx.reserve <= width);
                 let first = self.eval(a, ctx);
                 if !self.fallbacks {
-                    first.to_vec()
+                    first
                 } else {
                     let fit: Vec<Layout> = first.iter().filter(fits).cloned().collect();
-                    if fit.is_empty() { self.eval(b, ctx).to_vec() } else { fit }
+                    if fit.is_empty() { self.eval(b, ctx) } else { fit.into() }
                 }
             }
             Node::Separate(d) => {
@@ -691,12 +763,12 @@ impl<'a> Resolver<'a> {
                         let mut out = Renderer { doc: self.doc, s: String::new(), pending, space_before_next: false };
                         out.render(&l.print);
                         let rendered = Rendered { text: out.s, pending: out.pending, space_before_next: out.space_before_next };
-                        Layout { settled: l.overflow, print: Rc::new(Print::Rendered(rendered)), ..l }
+                        Layout { settled: l.overflow, print: Print::Rendered(Rc::new(rendered)), ..l }
                     })
                     .collect()
             }
         };
-        let f = Rc::new(res);
+        let f = res;
         if cacheable {
             self.memo.insert((id, ctx), f.clone());
         }
@@ -730,36 +802,34 @@ impl Renderer<'_> {
         self.s.push_str(t);
     }
 
-    fn render(&mut self, r: &Rc<Print>) {
-        let mut stack = vec![r.clone()];
+    fn render(&mut self, r: &Print) {
+        let doc = self.doc;
+        let mut stack = vec![r];
         while let Some(r) = stack.pop() {
-            match &*r {
+            match r {
                 Print::Nil => {}
                 Print::Text(id) => {
-                    if let Node::Text(t) = &self.doc.nodes[*id as usize] {
-                        let t = t.to_string();
-                        self.write_text(&t);
+                    if let Node::Text(t) = &doc.nodes[*id as usize] {
+                        self.write_text(t);
                     }
                 }
                 Print::Raw(id, start) => {
-                    if let Node::Raw(lines) = &self.doc.nodes[*id as usize] {
+                    if let Node::Raw(lines) = &doc.nodes[*id as usize] {
                         for (i, (rel, t)) in lines.iter().enumerate() {
                             if i > 0 {
                                 trim_trailing(&mut self.s);
                                 self.s.push('\n');
                                 self.pending = Some((*start as i32 + rel).max(0) as u32);
                             }
-                            let t = t.to_string();
-                            self.write_text(&t);
+                            self.write_text(t);
                         }
                     }
                 }
                 Print::Verbatim(id) => {
-                    if let Node::Verbatim(lines) = &self.doc.nodes[*id as usize] {
+                    if let Node::Verbatim(lines) = &doc.nodes[*id as usize] {
                         for (i, t) in lines.iter().enumerate() {
                             if i == 0 {
-                                let t = t.to_string();
-                                self.write_text(&t);
+                                self.write_text(t);
                             } else {
                                 self.s.push('\n');
                                 self.s.push_str(t);
@@ -788,9 +858,9 @@ impl Renderer<'_> {
                         self.pending = Some(*i);
                     }
                 }
-                Print::Cat(a, b) => {
-                    stack.push(b.clone());
-                    stack.push(a.clone());
+                Print::Cat(pair) => {
+                    stack.push(&pair.1);
+                    stack.push(&pair.0);
                 }
             }
         }
