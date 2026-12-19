@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn tempdir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("hdlfmt-test-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("huddle-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-fn hdlfmt(args: &[&str], cwd: &Path) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hdlfmt")).args(args).current_dir(cwd).output().unwrap();
+fn huddle(args: &[&str], cwd: &Path) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).current_dir(cwd).output().unwrap();
     (
         out.status.code().unwrap(),
         String::from_utf8(out.stdout).unwrap(),
@@ -24,32 +24,32 @@ const UNFORMATTED: &str = "module m;\nassign a=b;\nendmodule\n";
 #[test]
 fn nearest_config_applies_and_exclude_skips() {
     let root = tempdir("discover");
-    std::fs::write(root.join("hdlfmt.toml"), "indent_width = 4\nexclude = [\"vendor\"]\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "indent_width = 4\nexclude = [\"vendor\"]\n").unwrap();
     std::fs::create_dir_all(root.join("rtl/sub")).unwrap();
     std::fs::create_dir_all(root.join("vendor")).unwrap();
     std::fs::write(root.join("rtl/sub/m.sv"), UNFORMATTED).unwrap();
     std::fs::write(root.join("vendor/v.sv"), UNFORMATTED).unwrap();
     // A nearer config overrides the root one for files below it.
     std::fs::create_dir_all(root.join("tb")).unwrap();
-    std::fs::write(root.join("tb/.hdlfmt.toml"), "indent_width = 3\n").unwrap();
+    std::fs::write(root.join("tb/.huddle.toml"), "indent_width = 3\n").unwrap();
     std::fs::write(root.join("tb/t.sv"), UNFORMATTED).unwrap();
 
-    let (code, stdout, _) = hdlfmt(&["--check", "."], &root);
+    let (code, stdout, _) = huddle(&["--check", "."], &root);
     assert_eq!(code, 1);
     assert!(stdout.contains("m.sv") && stdout.contains("t.sv"), "{stdout}");
     assert!(!stdout.contains("v.sv"), "excluded file listed: {stdout}");
 
-    let (code, _, stderr) = hdlfmt(&["."], &root);
+    let (code, _, stderr) = huddle(&["."], &root);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("rtl/sub/m.sv")).unwrap(), "module m;\n    assign a = b;\nendmodule\n");
     assert_eq!(std::fs::read_to_string(root.join("tb/t.sv")).unwrap(), "module m;\n   assign a = b;\nendmodule\n");
     assert_eq!(std::fs::read_to_string(root.join("vendor/v.sv")).unwrap(), UNFORMATTED);
 
-    let (code, stdout, _) = hdlfmt(&["--check", "."], &root);
+    let (code, stdout, _) = huddle(&["--check", "."], &root);
     assert_eq!((code, stdout.as_str()), (0, ""));
 
     // A file named on the command line is formatted even when excluded.
-    let (code, _, _) = hdlfmt(&["vendor/v.sv"], &root);
+    let (code, _, _) = huddle(&["vendor/v.sv"], &root);
     assert_eq!(code, 0);
     assert_ne!(std::fs::read_to_string(root.join("vendor/v.sv")).unwrap(), UNFORMATTED);
 }
@@ -57,9 +57,9 @@ fn nearest_config_applies_and_exclude_skips() {
 #[test]
 fn unknown_config_key_is_an_error() {
     let root = tempdir("badkey");
-    std::fs::write(root.join("hdlfmt.toml"), "indent_wdth = 4\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "indent_wdth = 4\n").unwrap();
     std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    let (code, _, stderr) = huddle(&["m.sv"], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("indent_wdth"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), UNFORMATTED);
@@ -68,8 +68,8 @@ fn unknown_config_key_is_an_error() {
 #[test]
 fn stdin_uses_the_config_of_stdin_filepath() {
     let root = tempdir("stdin");
-    std::fs::write(root.join("hdlfmt.toml"), "indent_width = 4\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hdlfmt"))
+    std::fs::write(root.join("huddle.toml"), "indent_width = 4\n").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle"))
         .args(["--stdin-filepath", "x.sv"])
         .current_dir(&root)
         .stdin(std::process::Stdio::piped())
@@ -89,17 +89,17 @@ fn latin1_file_is_formatted_and_keeps_its_bytes() {
     let src = b"-- Gr\xf6\xdfe\nentity e is port(a:in bit -- \xe9\n);end;\n";
     std::fs::write(root.join("e.vhd"), src).unwrap();
 
-    let (code, _, stderr) = hdlfmt(&["e.vhd"], &root);
+    let (code, _, stderr) = huddle(&["e.vhd"], &root);
     assert_eq!(code, 0, "{stderr}");
     let expected = b"-- Gr\xf6\xdfe\nentity e is\n  port (\n    a : in bit  -- \xe9\n  );\nend;\n";
     assert_eq!(std::fs::read(root.join("e.vhd")).unwrap(), expected);
 }
 
-/// Runs hdlfmt with `input` on stdin.
-fn hdlfmt_stdin(args: &[&str], cwd: &Path, input: &[u8]) -> (i32, Vec<u8>, String) {
+/// Runs huddle with `input` on stdin.
+fn huddle_stdin(args: &[&str], cwd: &Path, input: &[u8]) -> (i32, Vec<u8>, String) {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hdlfmt"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle"))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -121,7 +121,7 @@ const UNSUPPORTED: &str = "module m;\n  specify\n    (a => b) = 1;\n  endspecify
 #[test]
 fn stdin_without_a_path_is_formatted_as_systemverilog() {
     let root = tempdir("stdin-plain");
-    let (code, stdout, stderr) = hdlfmt_stdin(&[], &root, UNFORMATTED.as_bytes());
+    let (code, stdout, stderr) = huddle_stdin(&[], &root, UNFORMATTED.as_bytes());
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED);
 }
@@ -129,7 +129,7 @@ fn stdin_without_a_path_is_formatted_as_systemverilog() {
 #[test]
 fn dash_reads_stdin() {
     let root = tempdir("stdin-dash");
-    let (code, stdout, _) = hdlfmt_stdin(&["-"], &root, UNFORMATTED.as_bytes());
+    let (code, stdout, _) = huddle_stdin(&["-"], &root, UNFORMATTED.as_bytes());
     assert_eq!(code, 0);
     assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED);
 }
@@ -137,7 +137,7 @@ fn dash_reads_stdin() {
 #[test]
 fn stdin_filepath_extension_selects_vhdl() {
     let root = tempdir("stdin-vhdl-path");
-    let (code, stdout, stderr) = hdlfmt_stdin(&["--stdin-filepath", "rtl/e.vhd"], &root, UNFORMATTED_VHDL.as_bytes());
+    let (code, stdout, stderr) = huddle_stdin(&["--stdin-filepath", "rtl/e.vhd"], &root, UNFORMATTED_VHDL.as_bytes());
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED_VHDL);
 }
@@ -145,7 +145,7 @@ fn stdin_filepath_extension_selects_vhdl() {
 #[test]
 fn lang_flag_selects_vhdl_for_stdin() {
     let root = tempdir("stdin-lang");
-    let (code, stdout, stderr) = hdlfmt_stdin(&["--lang", "vhdl"], &root, UNFORMATTED_VHDL.as_bytes());
+    let (code, stdout, stderr) = huddle_stdin(&["--lang", "vhdl"], &root, UNFORMATTED_VHDL.as_bytes());
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED_VHDL);
 }
@@ -153,16 +153,16 @@ fn lang_flag_selects_vhdl_for_stdin() {
 #[test]
 fn check_on_stdin_reports_through_the_exit_code() {
     let root = tempdir("stdin-check");
-    let (code, stdout, _) = hdlfmt_stdin(&["--check"], &root, UNFORMATTED.as_bytes());
+    let (code, stdout, _) = huddle_stdin(&["--check"], &root, UNFORMATTED.as_bytes());
     assert_eq!((code, stdout.as_slice()), (1, b"".as_slice()));
-    let (code, stdout, _) = hdlfmt_stdin(&["--check"], &root, FORMATTED.as_bytes());
+    let (code, stdout, _) = huddle_stdin(&["--check"], &root, FORMATTED.as_bytes());
     assert_eq!((code, stdout.as_slice()), (0, b"".as_slice()));
 }
 
 #[test]
 fn stdin_errors_name_stdin() {
     let root = tempdir("stdin-error");
-    let (code, stdout, stderr) = hdlfmt_stdin(&[], &root, b"module m; /* never closed\n");
+    let (code, stdout, stderr) = huddle_stdin(&[], &root, b"module m; /* never closed\n");
     assert_eq!(code, 2);
     assert!(stdout.is_empty());
     assert!(stderr.contains("<stdin>: line 1: unterminated block comment"), "{stderr}");
@@ -173,7 +173,7 @@ fn check_lists_unformatted_files_and_writes_nothing() {
     let root = tempdir("check");
     std::fs::write(root.join("a.sv"), UNFORMATTED).unwrap();
     std::fs::write(root.join("b.sv"), FORMATTED).unwrap();
-    let (code, stdout, _) = hdlfmt(&["--check", "a.sv", "b.sv"], &root);
+    let (code, stdout, _) = huddle(&["--check", "a.sv", "b.sv"], &root);
     assert_eq!((code, stdout.as_str()), (1, "a.sv\n"));
     assert_eq!(std::fs::read_to_string(root.join("a.sv")).unwrap(), UNFORMATTED);
 }
@@ -181,10 +181,10 @@ fn check_lists_unformatted_files_and_writes_nothing() {
 #[test]
 fn config_flag_overrides_discovered_config() {
     let root = tempdir("config-flag");
-    std::fs::write(root.join("hdlfmt.toml"), "indent_width = 4\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "indent_width = 4\n").unwrap();
     std::fs::write(root.join("other.toml"), "indent_width = 3\n").unwrap();
     std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["--config", "other.toml", "m.sv"], &root);
+    let (code, _, stderr) = huddle(&["--config", "other.toml", "m.sv"], &root);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), "module m;\n   assign a = b;\nendmodule\n");
 }
@@ -193,15 +193,15 @@ fn config_flag_overrides_discovered_config() {
 fn print_config_shows_the_file_and_its_values() {
     let root = tempdir("print-config");
     std::fs::create_dir_all(root.join("rtl")).unwrap();
-    std::fs::write(root.join("hdlfmt.toml"), "max_width = 80\n").unwrap();
-    let (code, stdout, _) = hdlfmt(&["--print-config", "rtl"], &root);
+    std::fs::write(root.join("huddle.toml"), "max_width = 80\n").unwrap();
+    let (code, stdout, _) = huddle(&["--print-config", "rtl"], &root);
     assert_eq!(code, 0);
-    assert!(stdout.starts_with("# from ") && stdout.contains("hdlfmt.toml"), "{stdout}");
+    assert!(stdout.starts_with("# from ") && stdout.contains("huddle.toml"), "{stdout}");
     assert!(stdout.contains("max_width = 80") && stdout.contains("indent_width = 2"), "{stdout}");
     // The printed config is itself a valid config.
     let printed: String = stdout.lines().filter(|l| !l.starts_with('#')).map(|l| format!("{l}\n")).collect();
-    std::fs::write(root.join("rtl/hdlfmt.toml"), printed).unwrap();
-    let (code, stdout2, stderr) = hdlfmt(&["--print-config", "rtl"], &root);
+    std::fs::write(root.join("rtl/huddle.toml"), printed).unwrap();
+    let (code, stdout2, stderr) = huddle(&["--print-config", "rtl"], &root);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout2.contains("max_width = 80"), "{stdout2}");
 }
@@ -209,7 +209,7 @@ fn print_config_shows_the_file_and_its_values() {
 #[test]
 fn print_config_without_a_file_shows_defaults() {
     let root = tempdir("print-defaults");
-    let (code, stdout, _) = hdlfmt(&["--print-config"], &root);
+    let (code, stdout, _) = huddle(&["--print-config"], &root);
     assert_eq!(code, 0);
     assert!(stdout.starts_with("# defaults"), "{stdout}");
     assert!(stdout.contains("max_width = 100"), "{stdout}");
@@ -219,9 +219,9 @@ fn print_config_without_a_file_shows_defaults() {
 fn out_of_range_config_values_are_errors() {
     for (text, key) in [("max_width = 10\n", "max_width"), ("indent_width = 0\n", "indent_width")] {
         let root = tempdir(&format!("range-{key}"));
-        std::fs::write(root.join("hdlfmt.toml"), text).unwrap();
+        std::fs::write(root.join("huddle.toml"), text).unwrap();
         std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-        let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+        let (code, _, stderr) = huddle(&["m.sv"], &root);
         assert_eq!(code, 2, "{text}");
         assert!(stderr.contains(key), "{stderr}");
         assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), UNFORMATTED);
@@ -231,9 +231,9 @@ fn out_of_range_config_values_are_errors() {
 #[test]
 fn smallest_allowed_config_values_are_accepted() {
     let root = tempdir("range-min");
-    std::fs::write(root.join("hdlfmt.toml"), "max_width = 20\nindent_width = 1\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "max_width = 20\nindent_width = 1\n").unwrap();
     std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    let (code, _, stderr) = huddle(&["m.sv"], &root);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), "module m;\n assign a = b;\nendmodule\n");
 }
@@ -241,9 +241,9 @@ fn smallest_allowed_config_values_are_accepted() {
 #[test]
 fn invalid_enum_value_in_config_is_an_error() {
     let root = tempdir("bad-enum");
-    std::fs::write(root.join("hdlfmt.toml"), "port_list = \"diagonal\"\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "port_list = \"diagonal\"\n").unwrap();
     std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    let (code, _, stderr) = huddle(&["m.sv"], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("diagonal"), "{stderr}");
 }
@@ -257,7 +257,7 @@ fn gitignored_files_are_skipped_in_directory_walks() {
     std::fs::create_dir_all(root.join("build")).unwrap();
     std::fs::write(root.join("build/gen.sv"), UNFORMATTED).unwrap();
     std::fs::write(root.join("m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["."], &root);
+    let (code, _, stderr) = huddle(&["."], &root);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), FORMATTED);
     assert_eq!(std::fs::read_to_string(root.join("build/gen.sv")).unwrap(), UNFORMATTED);
@@ -266,11 +266,11 @@ fn gitignored_files_are_skipped_in_directory_walks() {
 #[test]
 fn exclude_globs_match_nested_paths() {
     let root = tempdir("exclude-glob");
-    std::fs::write(root.join("hdlfmt.toml"), "exclude = [\"**/gen_*.sv\"]\n").unwrap();
+    std::fs::write(root.join("huddle.toml"), "exclude = [\"**/gen_*.sv\"]\n").unwrap();
     std::fs::create_dir_all(root.join("a/b")).unwrap();
     std::fs::write(root.join("a/b/gen_x.sv"), UNFORMATTED).unwrap();
     std::fs::write(root.join("a/b/m.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["a"], &root);
+    let (code, _, stderr) = huddle(&["a"], &root);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("a/b/gen_x.sv")).unwrap(), UNFORMATTED);
     assert_eq!(std::fs::read_to_string(root.join("a/b/m.sv")).unwrap(), FORMATTED);
@@ -286,7 +286,7 @@ fn every_supported_extension_is_formatted_and_others_are_skipped() {
         std::fs::write(root.join(format!("e.{ext}")), UNFORMATTED_VHDL).unwrap();
     }
     std::fs::write(root.join("notes.txt"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["."], &root);
+    let (code, _, stderr) = huddle(&["."], &root);
     assert_eq!(code, 0, "{stderr}");
     for ext in ["v", "vh", "sv", "svh"] {
         assert_eq!(std::fs::read_to_string(root.join(format!("m.{ext}"))).unwrap(), FORMATTED, "{ext}");
@@ -301,7 +301,7 @@ fn every_supported_extension_is_formatted_and_others_are_skipped() {
 fn naming_a_file_of_unknown_type_is_an_error() {
     let root = tempdir("unknown-type");
     std::fs::write(root.join("notes.txt"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["notes.txt"], &root);
+    let (code, _, stderr) = huddle(&["notes.txt"], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("notes.txt"), "{stderr}");
 }
@@ -309,7 +309,7 @@ fn naming_a_file_of_unknown_type_is_an_error() {
 #[test]
 fn naming_a_missing_path_is_an_error() {
     let root = tempdir("missing");
-    let (code, _, stderr) = hdlfmt(&["nope.sv"], &root);
+    let (code, _, stderr) = huddle(&["nope.sv"], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("nope.sv"), "{stderr}");
 }
@@ -320,7 +320,7 @@ fn a_file_that_does_not_lex_is_left_alone_and_the_rest_are_formatted() {
     let broken = "module m;\n\n  /* never closed\n";
     std::fs::write(root.join("broken.sv"), broken).unwrap();
     std::fs::write(root.join("ok.sv"), UNFORMATTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["."], &root);
+    let (code, _, stderr) = huddle(&["."], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("broken.sv: line 3: unterminated block comment"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("broken.sv")).unwrap(), broken);
@@ -331,7 +331,7 @@ fn a_file_that_does_not_lex_is_left_alone_and_the_rest_are_formatted() {
 fn unsupported_syntax_warns_with_the_file_and_line() {
     let root = tempdir("warn");
     std::fs::write(root.join("m.sv"), UNSUPPORTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    let (code, _, stderr) = huddle(&["m.sv"], &root);
     assert_eq!(code, 0);
     assert!(stderr.contains("warning: m.sv: line 2: kept as written"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), UNSUPPORTED);
@@ -341,7 +341,7 @@ fn unsupported_syntax_warns_with_the_file_and_line() {
 fn quiet_hides_warnings() {
     let root = tempdir("quiet");
     std::fs::write(root.join("m.sv"), UNSUPPORTED).unwrap();
-    let (code, _, stderr) = hdlfmt(&["-q", "m.sv"], &root);
+    let (code, _, stderr) = huddle(&["-q", "m.sv"], &root);
     assert_eq!((code, stderr.as_str()), (0, ""));
 }
 
@@ -350,7 +350,7 @@ fn strict_makes_unsupported_syntax_an_error_and_writes_nothing() {
     let root = tempdir("strict");
     let unformatted_unsupported = UNSUPPORTED.replace("module m;", "module m;\nassign a=b;");
     std::fs::write(root.join("m.sv"), &unformatted_unsupported).unwrap();
-    let (code, _, stderr) = hdlfmt(&["--strict", "m.sv"], &root);
+    let (code, _, stderr) = huddle(&["--strict", "m.sv"], &root);
     assert_eq!(code, 2);
     assert!(stderr.contains("--strict"), "{stderr}");
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), unformatted_unsupported);
@@ -359,10 +359,10 @@ fn strict_makes_unsupported_syntax_an_error_and_writes_nothing() {
 #[test]
 fn strict_on_stdin_fails_only_for_unsupported_syntax() {
     let root = tempdir("stdin-strict");
-    let (code, stdout, stderr) = hdlfmt_stdin(&["--strict"], &root, UNSUPPORTED.as_bytes());
+    let (code, stdout, stderr) = huddle_stdin(&["--strict"], &root, UNSUPPORTED.as_bytes());
     assert_eq!(code, 2);
     assert!(stdout.is_empty() && stderr.contains("--strict"), "{stderr}");
-    let (code, stdout, stderr) = hdlfmt_stdin(&["--strict"], &root, UNFORMATTED.as_bytes());
+    let (code, stdout, stderr) = huddle_stdin(&["--strict"], &root, UNFORMATTED.as_bytes());
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(String::from_utf8(stdout).unwrap(), FORMATTED);
 }
@@ -371,7 +371,7 @@ fn strict_on_stdin_fails_only_for_unsupported_syntax() {
 fn crlf_and_byte_order_mark_survive_in_place_formatting() {
     let root = tempdir("crlf-bom");
     std::fs::write(root.join("m.sv"), format!("\u{feff}{}", UNFORMATTED.replace('\n', "\r\n"))).unwrap();
-    let (code, _, stderr) = hdlfmt(&["m.sv"], &root);
+    let (code, _, stderr) = huddle(&["m.sv"], &root);
     assert_eq!(code, 0, "{stderr}");
     let expected = format!("\u{feff}{}", FORMATTED.replace('\n', "\r\n"));
     assert_eq!(std::fs::read_to_string(root.join("m.sv")).unwrap(), expected);
@@ -385,7 +385,7 @@ fn in_place_writes_keep_permissions_and_follow_symlinks() {
     std::fs::write(root.join("real.sv"), UNFORMATTED).unwrap();
     std::fs::set_permissions(root.join("real.sv"), std::fs::Permissions::from_mode(0o640)).unwrap();
     std::os::unix::fs::symlink("real.sv", root.join("link.sv")).unwrap();
-    let (code, _, stderr) = hdlfmt(&["link.sv"], &root);
+    let (code, _, stderr) = huddle(&["link.sv"], &root);
     assert_eq!(code, 0, "{stderr}");
     assert!(std::fs::symlink_metadata(root.join("link.sv")).unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(root.join("real.sv")).unwrap(), FORMATTED);
@@ -411,12 +411,12 @@ fn formatting_many_files_gives_the_same_result_as_one_at_a_time() {
         std::fs::copy(&path, root.join(&name)).unwrap();
         copied.push(name);
     }
-    let (code, _, stderr) = hdlfmt(&["-q", "."], &root);
+    let (code, _, stderr) = huddle(&["-q", "."], &root);
     assert_eq!(code, 0, "{stderr}");
     for name in &copied {
-        let (_, one, _) = hdlfmt_stdin(&["--stdin-filepath", name], &root, std::fs::read(cases.join(name)).unwrap().as_slice());
+        let (_, one, _) = huddle_stdin(&["--stdin-filepath", name], &root, std::fs::read(cases.join(name)).unwrap().as_slice());
         assert_eq!(std::fs::read(root.join(name)).unwrap(), one, "{name}");
     }
-    let (code, stdout, _) = hdlfmt(&["--check", "-q", "."], &root);
+    let (code, stdout, _) = huddle(&["--check", "-q", "."], &root);
     assert_eq!((code, stdout.as_str()), (0, ""));
 }

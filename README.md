@@ -1,29 +1,31 @@
-# hdlfmt
+# huddle
 
 A SystemVerilog, Verilog and VHDL formatter written from scratch in Rust,
 built on the "pretty expressive" printer of Porncharoenwase, Pombrio and
 Torlak ([paper](https://arxiv.org/abs/2310.01530)), the approach
 [apfmt](https://spirali.github.io/blog/apfmt/) uses for Rust.
 
-Instead of deciding line breaks greedily from left to right, hdlfmt
+Instead of deciding line breaks greedily from left to right, huddle
 describes every layout it considers as a small Doc DAG and lets a resolver
 pick the cheapest one: no overflow first, then the fewest lines, then style
 preferences. Each output is checked to contain exactly the tokens and
 comments of the input; if it does not, the file is left alone.
 
+The crate is `huddle-fmt`, and it installs the `huddle` command.
+
 ```
 cargo install --path .
-hdlfmt rtl/ tb/             # format in place (honors .gitignore and `exclude`)
-hdlfmt --check .            # list unformatted files, exit 1 if any
-hdlfmt < in.sv > out.sv     # stdin to stdout
-hdlfmt --stdin-filepath rtl/top.sv < rtl/top.sv   # config and language from the path
+huddle rtl/ tb/             # format in place (honors .gitignore and `exclude`)
+huddle --check .            # list unformatted files, exit 1 if any
+huddle < in.sv > out.sv     # stdin to stdout
+huddle --stdin-filepath rtl/top.sv < rtl/top.sv   # config and language from the path
 ```
 
 ## Configuration
 
-hdlfmt reads the nearest `hdlfmt.toml` or `.hdlfmt.toml` above each file.
+huddle reads the nearest `huddle.toml` or `.huddle.toml` above each file.
 Omitted keys take these defaults; unknown keys are errors.
-`hdlfmt --print-config [path]` shows the effective config.
+`huddle --print-config [path]` shows the effective config.
 
 ```toml
 max_width = 100                  # lines longer than this count as overflow
@@ -47,7 +49,7 @@ keyword_case = "preserve"        # "preserve", "lower" or "upper"
 ```toml
 [[language]]
 name = "verilog"
-formatter = { command = "hdlfmt", args = ["--stdin-filepath", "%{buffer_name}"] }
+formatter = { command = "huddle", args = ["--stdin-filepath", "%{buffer_name}"] }
 auto-format = true
 ```
 
@@ -134,7 +136,7 @@ Known limitations:
   The output depends on neither the input's spacing nor an earlier
   config. Damaged inputs never cause an internal error. Generated modules
   and architectures, built only from short names and comments, must fit
-  widths 40, 60 and 100; `HDLFMT_SEED=N` tries 200 new seeds starting at
+  widths 40, 60 and 100; `HUDDLE_SEED=N` tries 200 new seeds starting at
   N. `cargo test --release --test invariants -- --ignored` checks every
   property on the corpus below as well, which takes about a minute and a
   half.
@@ -150,7 +152,7 @@ written and lines whose code runs past the width. `cargo bench --
 NAME --check` fails if anything got more than 25% slower, grows faster
 than linearly, or formats less of the corpus than before.
 
-`cargo bench -- compete` times hdlfmt next to Verible
+`cargo bench -- compete` times huddle next to Verible
 (`verible-verilog-format`), `slang-format` and VSG (`vsg`) on the corpus,
 running each tool once per file as an editor would. Tools missing from
 `PATH` are skipped. Times count only the files both tools format. Files
@@ -165,7 +167,7 @@ against a saved baseline. It takes a few minutes; `--quick` runs only the
 tests and clippy.
 
 `scripts/corpus.sh` clones the projects above at fixed commits (once, into
-`~/.cache/hdlfmt-corpus`), formats them under several configs, and fails if
+`~/.cache/huddle-corpus`), formats them under several configs, and fails if
 any file's code would change or a second pass changes it. It takes about
 half a minute after the first clone.
 

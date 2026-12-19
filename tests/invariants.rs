@@ -12,11 +12,11 @@
 //! when asked for: `cargo test --release --test invariants -- --ignored`.
 //!
 //! The last few tests check generated and damaged inputs. The generators
-//! use seeds 0 to 199; `HDLFMT_SEED=N` starts them at N instead, to try
+//! use seeds 0 to 199; `HUDDLE_SEED=N` starts them at N instead, to try
 //! inputs no earlier run has seen.
 
-use hdlfmt::config::{Config, KeywordCase, ListStyle, VFiles, VhdlConfig};
-use hdlfmt::{Error, Formatted, Lang, format};
+use huddle::config::{Config, KeywordCase, ListStyle, VFiles, VhdlConfig};
+use huddle::{Error, Formatted, Lang, format};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -98,9 +98,9 @@ fn cases() -> &'static [Case] {
 fn corpus_cases() -> &'static [Case] {
     static CASES: OnceLock<Vec<Case>> = OnceLock::new();
     CASES.get_or_init(|| {
-        let root = match std::env::var_os("HDLFMT_CORPUS") {
+        let root = match std::env::var_os("HUDDLE_CORPUS") {
             Some(p) => PathBuf::from(p),
-            None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/hdlfmt-corpus"),
+            None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/huddle-corpus"),
         };
         assert!(root.is_dir(), "{} not found; run scripts/corpus.sh to clone the corpus", root.display());
         let mut dirs = vec![root.clone()];
@@ -334,12 +334,12 @@ fn vhdl_keywords_follow_keyword_case(run: &Run) -> Result<(), String> {
     if run.case.lang != Lang::Vhdl || !run.out.warnings.is_empty() {
         return Ok(());
     }
-    let tokens = hdlfmt::lexer::lex_vhdl(&run.out.text).map_err(|e| e.msg)?;
-    let source_tokens = hdlfmt::lexer::lex_vhdl(&run.case.src).map_err(|e| e.msg)?;
+    let tokens = huddle::lexer::lex_vhdl(&run.out.text).map_err(|e| e.msg)?;
+    let source_tokens = huddle::lexer::lex_vhdl(&run.case.src).map_err(|e| e.msg)?;
     for (t, s) in tokens.iter().zip(&source_tokens) {
         let expected = match (t.kind, run.config.vhdl.keyword_case) {
-            (hdlfmt::token::Kind::Keyword, KeywordCase::Upper) => s.text.to_ascii_uppercase(),
-            (hdlfmt::token::Kind::Keyword, KeywordCase::Lower) => s.text.to_ascii_lowercase(),
+            (huddle::token::Kind::Keyword, KeywordCase::Upper) => s.text.to_ascii_uppercase(),
+            (huddle::token::Kind::Keyword, KeywordCase::Lower) => s.text.to_ascii_lowercase(),
             _ => s.text.clone(),
         };
         if t.text != expected {
@@ -364,10 +364,10 @@ fn crlf_input_gives_the_same_output_with_crlf(run: &Run) -> Result<(), String> {
 
 /// The tokens of each macro call: the macro, and its arguments up to the
 /// closing `)` if it has any.
-fn macro_calls(tokens: &[hdlfmt::token::Token]) -> Vec<&[hdlfmt::token::Token]> {
+fn macro_calls(tokens: &[huddle::token::Token]) -> Vec<&[huddle::token::Token]> {
     let mut calls = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
-        if t.kind != hdlfmt::token::Kind::Macro {
+        if t.kind != huddle::token::Kind::Macro {
             continue;
         }
         let mut end = i;
@@ -397,8 +397,8 @@ fn macro_calls(tokens: &[hdlfmt::token::Token]) -> Vec<&[hdlfmt::token::Token]> 
 /// since a macro call without a semicolon ends at the end of its line.
 fn respace(src: &str, lang: Lang, rng: &mut Rng) -> String {
     let tokens = match lang {
-        Lang::Vhdl => hdlfmt::lexer::lex_vhdl(src),
-        _ => hdlfmt::lexer::lex(src, true),
+        Lang::Vhdl => huddle::lexer::lex_vhdl(src),
+        _ => huddle::lexer::lex(src, true),
     }
     .unwrap();
     let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
@@ -454,8 +454,8 @@ fn output_does_not_depend_on_the_spacing_of_the_input(run: &Run) -> Result<(), S
 /// whether code follows it on its line.
 fn block_comment_breaks(src: &str, lang: Lang) -> Vec<(bool, bool)> {
     let tokens = match lang {
-        Lang::Vhdl => hdlfmt::lexer::lex_vhdl(src),
-        _ => hdlfmt::lexer::lex(src, true),
+        Lang::Vhdl => huddle::lexer::lex_vhdl(src),
+        _ => huddle::lexer::lex(src, true),
     }
     .unwrap_or_default();
     tokens
@@ -487,7 +487,7 @@ fn output_does_not_depend_on_an_earlier_config(run: &Run) -> Result<(), String> 
     let block_comment_moved = block_comment_breaks(&run.case.src, run.case.lang)
         != block_comment_breaks(&run.out.text, run.case.lang);
     let macro_statements = {
-        let tokens = hdlfmt::lexer::lex(&run.case.src, true).unwrap_or_default();
+        let tokens = huddle::lexer::lex(&run.case.src, true).unwrap_or_default();
         macro_calls(&tokens).iter().any(|call| call.iter().any(|t| t.text == ";"))
     };
     for (name, config) in configs() {
@@ -904,8 +904,8 @@ fn code_part(line: &str, lang: Lang) -> &str {
 }
 
 fn check_generator(count: usize, generate: impl Fn(&mut Rng) -> (String, Lang) + Sync) {
-    let first: usize = match std::env::var("HDLFMT_SEED") {
-        Ok(seed) => seed.parse().expect("HDLFMT_SEED must be a number"),
+    let first: usize = match std::env::var("HUDDLE_SEED") {
+        Ok(seed) => seed.parse().expect("HUDDLE_SEED must be a number"),
         Err(_) => 0,
     };
     // Three widths with the default options, and each other layout

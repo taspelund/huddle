@@ -1,4 +1,4 @@
-//! Per-repository configuration, read from `hdlfmt.toml` or `.hdlfmt.toml`.
+//! Per-repository configuration, read from `huddle.toml` or `.huddle.toml`.
 //!
 //! The nearest file found walking up from the formatted file wins, as with
 //! rustfmt. Omitted keys take their defaults; unknown keys are errors.
@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const FILE_NAMES: [&str; 2] = ["hdlfmt.toml", ".hdlfmt.toml"];
+pub const FILE_NAMES: [&str; 2] = ["huddle.toml", ".huddle.toml"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

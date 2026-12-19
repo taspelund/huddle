@@ -1,4 +1,4 @@
-//! Benchmarks for `hdlfmt::format`.
+//! Benchmarks for `huddle::format`.
 //!
 //! Three groups:
 //!
@@ -9,11 +9,11 @@
 //!   close to linear (k near 1); k above `MAX_EXPONENT` is reported as
 //!   superlinear.
 //! - **corpus**: the projects `scripts/corpus.sh` clones, if they are in
-//!   $HDLFMT_CORPUS (default ~/.cache/hdlfmt-corpus). Besides time, it
-//!   reports how much of the corpus hdlfmt formats: files with code kept
+//!   $HUDDLE_CORPUS (default ~/.cache/huddle-corpus). Besides time, it
+//!   reports how much of the corpus huddle formats: files with code kept
 //!   as written, and output lines whose code, not counting a trailing
 //!   comment, is longer than the width.
-//! - **compete**: hdlfmt next to Verible, slang-format and VSG on the
+//! - **compete**: huddle next to Verible, slang-format and VSG on the
 //!   corpus, each run as a process per file. It runs only when a filter
 //!   starts with "compete", since it needs those tools on PATH and takes
 //!   a few minutes, and it is not part of a baseline. Files another tool
@@ -32,15 +32,15 @@
 //! Times are the fastest of several runs, which varies least with other
 //! load on the machine.
 //!
-//! `--save-baseline` writes the results to target/hdlfmt-bench/NAME.toml.
+//! `--save-baseline` writes the results to target/huddle-bench/NAME.toml.
 //! `--baseline` compares against that file. `--check` exits with 1 if a
 //! benchmark is more than `MAX_SLOWDOWN` slower than the baseline, if a
 //! corpus project has more files kept as written or more overlong lines
 //! than the baseline, if a scaling exponent is above `MAX_EXPONENT`, or if
 //! the corpus has an internal error.
 
-use hdlfmt::config::Config;
-use hdlfmt::{Lang, format};
+use huddle::config::Config;
+use huddle::{Lang, format};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -77,7 +77,7 @@ fn parse_args() -> Args {
 
 /// Formats `src` repeatedly and returns the fastest time of one call.
 /// Other work on the machine only ever adds time, so the fastest run is
-/// the steadiest measure of hdlfmt itself.
+/// the steadiest measure of huddle itself.
 fn time(src: &str, lang: Lang, cfg: &Config) -> Duration {
     // Run at least 5 times and for at least 300 ms.
     let mut samples = Vec::new();
@@ -281,9 +281,9 @@ fn run_scaling(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
 }
 
 fn corpus_dir() -> PathBuf {
-    match std::env::var_os("HDLFMT_CORPUS") {
+    match std::env::var_os("HUDDLE_CORPUS") {
         Some(p) => PathBuf::from(p),
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/hdlfmt-corpus"),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/huddle-corpus"),
     }
 }
 
@@ -353,10 +353,10 @@ fn run_corpus(args: &Args, results: &mut Results, problems: &mut Vec<String>) {
                     overlong += out
                         .text
                         .lines()
-                        .filter(|l| hdlfmt::lexer::columns(code_part(l, *lang)) as usize > cfg.max_width)
+                        .filter(|l| huddle::lexer::columns(code_part(l, *lang)) as usize > cfg.max_width)
                         .count();
                 }
-                Err(hdlfmt::Error::Lex { .. }) => {}
+                Err(huddle::Error::Lex { .. }) => {}
                 Err(_) => errors += 1,
             }
         }
@@ -403,14 +403,14 @@ struct Tool {
     formatted: fn(&Output) -> bool,
 }
 
-fn hdlfmt_tool() -> Tool {
+fn huddle_tool() -> Tool {
     Tool {
-        name: "hdlfmt",
-        program: env!("CARGO_BIN_EXE_hdlfmt").to_string(),
+        name: "huddle",
+        program: env!("CARGO_BIN_EXE_huddle").to_string(),
         vhdl: false,
         stdin: true,
         args: |p| vec!["--stdin-filepath".into(), p.display().to_string()],
-        // Code hdlfmt cannot parse is kept as written with a warning, and
+        // Code huddle cannot parse is kept as written with a warning, and
         // the rest of the file is formatted, so only an error counts.
         formatted: |out| out.status.success(),
     }
@@ -467,7 +467,7 @@ fn version(tool: &Tool) -> Option<String> {
 /// runs add up to half a second, and returns the fastest time and whether
 /// the tool formatted the file.
 fn run_tool(tool: &Tool, path: &Path, src: &[u8]) -> (Duration, bool) {
-    let copy = std::env::temp_dir().join(format!("hdlfmt-bench-{}.{}", tool.name, path.extension().unwrap().to_string_lossy()));
+    let copy = std::env::temp_dir().join(format!("huddle-bench-{}.{}", tool.name, path.extension().unwrap().to_string_lossy()));
     let (mut best, mut total, mut formatted) = (Duration::MAX, Duration::ZERO, false);
     for _ in 0..3 {
         let input = if tool.stdin {
@@ -504,48 +504,48 @@ fn run_tool(tool: &Tool, path: &Path, src: &[u8]) -> (Duration, bool) {
     (best, formatted)
 }
 
-/// One tool's results on a set of files, next to hdlfmt's.
+/// One tool's results on a set of files, next to huddle's.
 #[derive(Default)]
 struct Comparison {
     /// Files both formatted, and each one's time on them.
     both: usize,
-    hdlfmt_time: Duration,
+    huddle_time: Duration,
     other_time: Duration,
     /// Files the other tool did not format, and its time on them.
     other_failed: usize,
     other_failed_time: Duration,
-    hdlfmt_failed: usize,
+    huddle_failed: usize,
 }
 
 impl Comparison {
     fn add(&mut self, other: &Comparison) {
         self.both += other.both;
-        self.hdlfmt_time += other.hdlfmt_time;
+        self.huddle_time += other.huddle_time;
         self.other_time += other.other_time;
         self.other_failed += other.other_failed;
         self.other_failed_time += other.other_failed_time;
-        self.hdlfmt_failed += other.hdlfmt_failed;
+        self.huddle_failed += other.huddle_failed;
     }
 
     fn print(&self, name: &str) {
         let ratio = match self.both {
             0 => "-".to_string(),
-            _ => format!("{:.1}x", self.other_time.as_secs_f64() / self.hdlfmt_time.as_secs_f64()),
+            _ => format!("{:.1}x", self.other_time.as_secs_f64() / self.huddle_time.as_secs_f64()),
         };
         println!(
             "{name:<34} {:>6} {:>10} {:>10} {:>8} {:>9} {:>10} {:>9}",
             self.both,
-            show(self.hdlfmt_time),
+            show(self.huddle_time),
             show(self.other_time),
             ratio,
             self.other_failed,
             if self.other_failed == 0 { "-".to_string() } else { show(self.other_failed_time) },
-            self.hdlfmt_failed,
+            self.huddle_failed,
         );
     }
 }
 
-/// Times hdlfmt and other formatters on the corpus, one process per file,
+/// Times huddle and other formatters on the corpus, one process per file,
 /// as an editor runs them. Only files both format count towards the
 /// times; files the other tool fails on are counted and timed separately,
 /// since a tool that gives up on a file returns quickly.
@@ -553,7 +553,7 @@ fn run_compete(args: &Args) {
     if !args.filters.iter().any(|f| f.starts_with("compete")) {
         return;
     }
-    let hdlfmt = hdlfmt_tool();
+    let huddle = huddle_tool();
     let mut tools = Vec::new();
     println!("\ncompeting formatters:");
     for tool in other_tools() {
@@ -567,7 +567,7 @@ fn run_compete(args: &Args) {
     }
     println!(
         "\n{:<34} {:>6} {:>10} {:>10} {:>8} {:>9} {:>10} {:>9}",
-        "compete", "files", "hdlfmt", "other", "ratio", "failed", "time", "ours fail"
+        "compete", "files", "huddle", "other", "ratio", "failed", "time", "ours fail"
     );
     let mut totals: Vec<Comparison> = tools.iter().map(|_| Comparison::default()).collect();
     for project in corpus_projects() {
@@ -580,7 +580,7 @@ fn run_compete(args: &Args) {
         let mut files = Vec::new();
         hdl_files(&project, &mut files);
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        // hdlfmt's result on each file, shared by every tool for its language.
+        // huddle's result on each file, shared by every tool for its language.
         let mut ours: Vec<Option<(Duration, bool)>> = vec![None; files.len()];
         for &i in &selected_tools {
             let tool = &tools[i];
@@ -590,10 +590,10 @@ fn run_compete(args: &Args) {
                     continue;
                 }
                 let src = std::fs::read(path).unwrap();
-                let (our_time, we_formatted) = *ours[k].get_or_insert_with(|| run_tool(&hdlfmt, path, &src));
+                let (our_time, we_formatted) = *ours[k].get_or_insert_with(|| run_tool(&huddle, path, &src));
                 let (their_time, they_formatted) = run_tool(tool, path, &src);
                 if !we_formatted {
-                    c.hdlfmt_failed += 1;
+                    c.huddle_failed += 1;
                 }
                 if !they_formatted {
                     c.other_failed += 1;
@@ -601,18 +601,18 @@ fn run_compete(args: &Args) {
                 }
                 if we_formatted && they_formatted {
                     c.both += 1;
-                    c.hdlfmt_time += our_time;
+                    c.huddle_time += our_time;
                     c.other_time += their_time;
                 }
             }
-            if c.both + c.other_failed + c.hdlfmt_failed > 0 {
+            if c.both + c.other_failed + c.huddle_failed > 0 {
                 c.print(&format!("compete/{name}/{}", tool.name));
                 totals[i].add(&c);
             }
         }
     }
     for (tool, total) in tools.iter().zip(&totals) {
-        if total.both + total.other_failed + total.hdlfmt_failed > 0 {
+        if total.both + total.other_failed + total.huddle_failed > 0 {
             total.print(&format!("compete/all/{}", tool.name));
         }
     }
@@ -651,7 +651,7 @@ fn show(d: Duration) -> String {
 }
 
 fn baseline_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/hdlfmt-bench").join(format!("{name}.toml"))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/huddle-bench").join(format!("{name}.toml"))
 }
 
 /// Prints each result next to the baseline's, and records the times that
@@ -675,7 +675,7 @@ fn compare(name: &str, results: &Results, problems: &mut Vec<String>) {
             problems.push(format!("{key}: {change:.0}% slower than baseline {name}"));
         }
         // More files kept as written, or more lines past the width, means
-        // hdlfmt formats less of the corpus than it did.
+        // huddle formats less of the corpus than it did.
         let is_count = key.ends_with("/files_kept_as_written") || key.ends_with("/overlong_lines");
         if is_count && now > &then {
             problems.push(format!("{key}: {then} in baseline {name}, now {now}"));

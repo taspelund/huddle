@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Formats real-world HDL projects under several configs and checks that
-# hdlfmt neither changes their code nor needs a second pass.
+# huddle neither changes their code nor needs a second pass.
 #
-# The projects are cloned once, at fixed commits, into $HDLFMT_CORPUS
-# (default ~/.cache/hdlfmt-corpus). For each config, a fresh copy of every
+# The projects are cloned once, at fixed commits, into $HUDDLE_CORPUS
+# (default ~/.cache/huddle-corpus). For each config, a fresh copy of every
 # project is formatted in place, then checked with --check.
 #
-# A file counts as a failure if hdlfmt reports an internal error for it
-# (the output would have changed its code, or hdlfmt panicked), or if
+# A file counts as a failure if huddle reports an internal error for it
+# (the output would have changed its code, or huddle panicked), or if
 # formatting it a second time changes it. Files that do not lex are
 # listed but are not failures; the corpus has a few.
 #
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-corpus=${HDLFMT_CORPUS:-$HOME/.cache/hdlfmt-corpus}
+corpus=${HUDDLE_CORPUS:-$HOME/.cache/huddle-corpus}
 
 projects=(
     "ibex https://github.com/lowRISC/ibex 71e3fedfa3b7d244e871606832eeddeb0f243551"
@@ -27,7 +27,7 @@ projects=(
     "open-logic https://github.com/open-logic/open-logic 5136eedce163fb23fecb647d7a00fc6861e4d6d0"
 )
 
-# Each config is a name and the contents of its hdlfmt.toml.
+# Each config is a name and the contents of its huddle.toml.
 configs=(
     "default|"
     "no-blank-lines|blank_lines_upper_bound = 0"
@@ -58,14 +58,14 @@ for p in "${projects[@]}"; do
 done
 
 cargo build --release -q
-bin=$PWD/target/release/hdlfmt
+bin=$PWD/target/release/huddle
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 failed=0
 for c in "${configs[@]}"; do
     cname=${c%%|*}
-    printf '%s\n' "${c#*|}" >"$work/hdlfmt.toml"
+    printf '%s\n' "${c#*|}" >"$work/huddle.toml"
     rm -rf "$work/src"
     mkdir "$work/src"
     for p in "${projects[@]}"; do
@@ -75,8 +75,8 @@ for c in "${configs[@]}"; do
     files=$(find "$work/src" \( -name '*.v' -o -name '*.vh' -o -name '*.sv' -o -name '*.svh' \
         -o -name '*.vhd' -o -name '*.vhdl' \) | wc -l | tr -d ' ')
 
-    "$bin" -q --config "$work/hdlfmt.toml" "$work/src" 2>"$work/first.err" || true
-    "$bin" -q --check --config "$work/hdlfmt.toml" "$work/src" >"$work/second.out" 2>/dev/null || true
+    "$bin" -q --config "$work/huddle.toml" "$work/src" 2>"$work/first.err" || true
+    "$bin" -q --check --config "$work/huddle.toml" "$work/src" >"$work/second.out" 2>/dev/null || true
 
     internal=$(grep -c 'internal error' "$work/first.err" || true)
     unlexed=$(grep -v 'internal error' "$work/first.err" | grep -c '^error' || true)

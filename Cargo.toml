@@ -1,7 +1,14 @@
 [package]
-name = "hdlfmt"
+name = "huddle-fmt"
 version = "0.1.0"
 edition = "2024"
+
+[lib]
+name = "huddle"
+
+[[bin]]
+name = "huddle"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

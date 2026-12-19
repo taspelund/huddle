@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use hdlfmt::config::{self, Loaded};
-use hdlfmt::{Lang, format};
+use huddle::config::{self, Loaded};
+use huddle::{Lang, format};
 use rayon::prelude::*;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,10 +13,10 @@ use std::process::ExitCode;
 /// honoring .gitignore and the config's `exclude`). With no paths or `-`,
 /// stdin is formatted to stdout.
 ///
-/// Configuration comes from the nearest hdlfmt.toml or .hdlfmt.toml above
+/// Configuration comes from the nearest huddle.toml or .huddle.toml above
 /// each file.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "huddle", version)]
 struct Cli {
     paths: Vec<PathBuf>,
     /// Do not write; list files that are not formatted and exit with 1.
@@ -164,7 +164,7 @@ fn write_in_place(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let path = std::fs::canonicalize(path)?;
     let permissions = std::fs::metadata(&path)?.permissions();
     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{file_name}.{}.hdlfmt-tmp", std::process::id()));
+    let tmp = path.with_file_name(format!(".{file_name}.{}.huddle-tmp", std::process::id()));
     let written = std::fs::write(&tmp, text)
         .and_then(|()| std::fs::set_permissions(&tmp, permissions))
         .and_then(|()| std::fs::rename(&tmp, &path));
@@ -223,7 +223,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let loaded = config_for(&cli, &p)?;
         match &loaded.path {
             Some(path) => println!("# from {}", path.display()),
-            None => println!("# defaults (no hdlfmt.toml found)"),
+            None => println!("# defaults (no huddle.toml found)"),
         }
         print!("{}", toml::to_string(&loaded.config)?);
         return Ok(ExitCode::SUCCESS);

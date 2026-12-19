@@ -43,7 +43,7 @@ step "fuzz"
 scripts/fuzz.py
 
 step "benchmarks"
-if [ -f target/hdlfmt-bench/check.toml ]; then
+if [ -f target/huddle-bench/check.toml ]; then
     cargo bench -q --bench format -- --baseline check --check
 else
     cargo bench -q --bench format -- --save-baseline check

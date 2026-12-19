@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutates real-world HDL files and checks that hdlfmt neither changes their
+"""Mutates real-world HDL files and checks that huddle neither changes their
 code nor needs a second pass.
 
 Each corpus file gets one mutation of each kind, at random places outside
@@ -9,8 +9,8 @@ strings, comments, directives and line continuations:
   layout      lines joined, lines split between tokens, blank lines, tabs
   breaks      block comments just before or just after a line break
 
-A file counts as a failure if hdlfmt reports an internal error for it (the
-output would have changed its code, or hdlfmt panicked), or if formatting
+A file counts as a failure if huddle reports an internal error for it (the
+output would have changed its code, or huddle panicked), or if formatting
 the output again changes it. The mutated input of each failure is saved,
 so it can be reduced and turned into a test case.
 
@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORPUS = Path(os.environ.get("HDLFMT_CORPUS", Path.home() / ".cache/hdlfmt-corpus"))
+CORPUS = Path(os.environ.get("HUDDLE_CORPUS", Path.home() / ".cache/huddle-corpus"))
 EXTENSIONS = {".v", ".vh", ".sv", ".svh", ".vhd", ".vhdl"}
 # Mutations per file and kind.
 MUTATIONS = 8
@@ -131,12 +131,12 @@ def run(binary, config, path, text):
 
 
 def check(binary, config, path, text):
-    """Returns None if hdlfmt handles `text` correctly, or why not."""
+    """Returns None if huddle handles `text` correctly, or why not."""
     code, out, err = run(binary, config, path, text)
     if code != 0:
         if "internal error" in err or "panicked" in err or code not in (1, 2):
             return "internal error: " + err.strip().splitlines()[-1]
-        # The mutation made input hdlfmt cannot read, such as a stray
+        # The mutation made input huddle cannot read, such as a stray
         # character in a file that does not lex to begin with.
         return None
     code, again, err = run(binary, config, path, out)
@@ -151,7 +151,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--width", type=int, action="append", help="max_width to test (repeatable; default 20, 40, 100)")
-    ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "hdlfmt-fuzz")
+    ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "huddle-fuzz")
     args = ap.parse_args()
     widths = args.width or [20, 40, 100]
 
@@ -159,7 +159,7 @@ def main():
     if not files:
         sys.exit(f"no corpus in {CORPUS}; run scripts/corpus.sh first")
     subprocess.run(["cargo", "build", "--release", "-q"], cwd=ROOT, check=True)
-    binary = str(ROOT / "target/release/hdlfmt")
+    binary = str(ROOT / "target/release/huddle")
     args.out.mkdir(parents=True, exist_ok=True)
 
     jobs = []

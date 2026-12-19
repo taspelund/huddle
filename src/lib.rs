@@ -1,4 +1,4 @@
-//! hdlfmt: a SystemVerilog and VHDL formatter built on a pretty expressive
+//! huddle: a SystemVerilog and VHDL formatter built on a pretty expressive
 //! printer.
 //!
 //! Pipeline: lex (keeping comments) → build a Doc of possible layouts →
@@ -48,9 +48,9 @@ pub enum Error {
     /// The input could not be tokenized.
     Lex { line: usize, msg: String },
     /// The output would change the tokens or comments. This is a bug in
-    /// hdlfmt; the input is left as it is.
+    /// huddle; the input is left as it is.
     Changed { detail: String },
-    /// hdlfmt panicked. This is a bug in hdlfmt; the input is left as it
+    /// huddle panicked. This is a bug in huddle; the input is left as it
     /// is.
     Panic { msg: String },
 }
@@ -62,7 +62,7 @@ impl std::fmt::Display for Error {
             Error::Changed { detail } => {
                 write!(f, "internal error: formatting would change the code ({detail}); file left unchanged")
             }
-            Error::Panic { msg } => write!(f, "internal error: hdlfmt panicked ({msg}); file left unchanged"),
+            Error::Panic { msg } => write!(f, "internal error: huddle panicked ({msg}); file left unchanged"),
         }
     }
 }

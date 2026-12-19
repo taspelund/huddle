@@ -4,8 +4,8 @@
 //! Its warnings must match `NAME.EXT.warnings`, or be none if that file
 //! does not exist. Run with `BLESS=1` to rewrite the expected files.
 
-use hdlfmt::config::{Config, load_file};
-use hdlfmt::{Error, Lang, format};
+use huddle::config::{Config, load_file};
+use huddle::{Error, Lang, format};
 use std::path::Path;
 
 #[test]
@@ -74,8 +74,8 @@ fn truncated_cases_do_not_panic() {
         let Some(lang) = Lang::from_path(&path) else { continue };
         let input = std::fs::read_to_string(&path).unwrap();
         let tokens = match lang {
-            Lang::Vhdl => hdlfmt::lexer::lex_vhdl(&input),
-            _ => hdlfmt::lexer::lex(&input, true),
+            Lang::Vhdl => huddle::lexer::lex_vhdl(&input),
+            _ => huddle::lexer::lex(&input, true),
         }
         .unwrap();
         let mut ends: std::collections::BTreeSet<usize> = tokens.iter().map(|t| t.start).collect();
