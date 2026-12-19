@@ -883,6 +883,9 @@ impl<'a> Builder<'a> {
                 break;
             }
         }
+        if self.vhdl && let Some(end) = self.vhdl_declaration_end(start) {
+            self.pos = self.pos.max(end);
+        }
         let end = self.pos.max(start + 1).min(self.t.len() - 1);
         self.pos = end;
         let (first, last) = (&self.t[start], &self.t[end - 1]);
@@ -1152,6 +1155,24 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn closes_block(&self, i: usize) -> bool {
         if self.vhdl { crate::vhdl::closes_block(self.t, i) } else { crate::sv::closes_block(self.t, i) }
+    }
+
+    /// For a VHDL declaration that starts at `start`, such as `view v of
+    /// r is` or `context c is`, the token after its `end view;` or `end
+    /// context c;`, so that a construct the parser does not support is
+    /// kept as written as a whole. None if its header has no `is` or
+    /// nothing ends it with its keyword.
+    fn vhdl_declaration_end(&self, start: usize) -> Option<usize> {
+        let t = self.t;
+        let is = (start..t.len()).take_while(|&i| !t[i].is(";") && t[i].kind != Kind::Eof).find(|&i| t[i].is("is"))?;
+        // Most repeat their first keyword; `type t is protected` ends with
+        // `end protected`.
+        let ends_with = |k: &Token| {
+            let keyword = k.kind == Kind::Keyword && !k.is("end");
+            (is..t.len() - 1).find(|&i| keyword && t[i].is("end") && t[i + 1].text.eq_ignore_ascii_case(&k.text))
+        };
+        let close = ends_with(&t[start]).or_else(|| ends_with(&t[is + 1]))?;
+        (close..t.len()).find(|&i| t[i].is(";")).map(|i| i + 1)
     }
 
     /// Consumes what follows a block's closing keyword: `: label` in
