@@ -91,6 +91,7 @@ impl<'a> Builder<'a> {
         }
         let w = lower(t);
         match w.as_str() {
+            "context" if self.nth(2).is("is") => self.context_decl().map(Item::Doc),
             "library" | "use" | "context" if self.nth(1).kind == Kind::Ident => self.clause().map(Item::Doc),
             "entity" => self.entity().map(Item::Doc),
             "generic" | "port" if self.nth(1).is("(") => self.interface_clause().map(Item::Doc),
@@ -358,6 +359,16 @@ impl<'a> Builder<'a> {
             return Err(());
         }
         let head = self.d.cat(v);
+        self.region(head, Scope::Module, &["end"], true)
+    }
+
+    /// `context name is`, library and use clauses, `end [context] [name];`.
+    fn context_decl(&mut self) -> Parsed<DocId> {
+        let kw = self.bump();
+        let (s1, s2) = (self.sp(), self.sp());
+        let name = self.ident()?;
+        let is = self.expect("is")?;
+        let head = self.d.cat(vec![kw, s1, name, s2, is]);
         self.region(head, Scope::Module, &["end"], true)
     }
 
