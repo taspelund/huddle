@@ -19,6 +19,7 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
     let mut p = Builder {
         t: tokens,
         src,
+        line_starts: std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect(),
         pos: 0,
         d: Doc::default(),
         cfg,
@@ -163,6 +164,8 @@ pub(crate) struct Builder<'a> {
     /// The tokens of the file, ending with an end-of-file token.
     pub(crate) t: &'a [Token],
     pub(crate) src: &'a str,
+    /// The byte offset of the start of each source line, for `line_of`.
+    line_starts: Vec<usize>,
     /// The index in `t` of the next token to parse.
     pub(crate) pos: usize,
     /// The doc being built.
@@ -805,7 +808,9 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn line_of(&self, offset: usize) -> usize {
-        self.src[..offset].matches('\n').count() + 1
+        // A failed attempt records a warning, so this runs often, and
+        // counting the lines before `offset` made it quadratic.
+        self.line_starts.partition_point(|&start| start <= offset)
     }
 
     /// Copies a construct as written, adjusting only its indentation, up to
