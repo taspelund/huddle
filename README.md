@@ -14,7 +14,7 @@ comments of the input; if it does not, the file is left alone.
 The crate is `huddle-fmt`, and it installs the `huddle` command.
 
 ```
-cargo install --path .
+cargo install huddle-fmt    # or `cargo install --path .` from a checkout
 huddle rtl/ tb/             # format in place (honors .gitignore and `exclude`)
 huddle --check .            # list unformatted files, exit 1 if any
 huddle < in.sv > out.sv     # stdin to stdout
