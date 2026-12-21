@@ -1,13 +1,13 @@
 module align_columns (
-  input  logic              clk,
-  input  logic [31:0]       wide_data,
-  output logic signed [7:0] out,
-  inout  wire               io
+  input  logic               clk,
+  input  logic        [31:0] wide_data,
+  output logic signed [7:0]  out,
+  inout  wire                io
 );
-  logic           a;
-  logic [15:0]    mid = 16'h0;
-  wire [3:0][7:0] packed_bytes;
-  integer         count;
+  logic            a;
+  logic [15:0]     mid = 16'h0;
+  wire  [3:0][7:0] packed_bytes;
+  integer          count;
 
   logic separated_by_blank_line;
 

@@ -1,7 +1,7 @@
 // SystemVerilog words are ordinary identifiers in Verilog-2005 files.
 module v2005 (clk, rst, logic, bit, q);
   input            clk, rst;
-  input  [7:0]     logic;
+  input      [7:0] logic;
   input            bit;
   output reg [7:0] q;
   integer   i;

@@ -29,7 +29,7 @@ endmodule
 // Ports declared in the body, Verilog-1995 style.
 module non_ansi (clk, d, q);
   input            clk;
-  input  [7:0]     d;
+  input      [7:0] d;
   output reg [7:0] q;
 endmodule
 

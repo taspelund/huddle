@@ -1679,11 +1679,11 @@ impl<'a> Builder<'a> {
             let skew = self.clocking_skew()?;
             dir = Some(self.d.cat(vec![d, s, skew]));
         }
-        let ty = self.type_cell()?;
+        let (ty, dims) = self.data_type()?;
         let decls = self.declarator_list()?;
         let semi = self.expect(";")?;
         let kind = if dir.is_some() { RowKind::DirDecl } else { RowKind::Decl };
-        let mut cells = vec![dir, ty];
+        let mut cells = vec![dir, ty, Some(dims.unwrap_or(self.run_on))];
         if let [one] = decls[..] {
             let Declarator { name, value, .. } = one;
             match value {
@@ -1701,9 +1701,8 @@ impl<'a> Builder<'a> {
 
     fn param_decl(&mut self) -> Parsed<Item> {
         let kw = self.bump();
-        let mut cells = vec![Some(kw)];
-        let ty = if self.at("type") { Some(self.bump()) } else { self.type_cell()? };
-        cells.push(ty);
+        let (ty, dims) = if self.at("type") { (Some(self.bump()), None) } else { self.data_type()? };
+        let mut cells = vec![Some(kw), ty, Some(dims.unwrap_or(self.run_on))];
         let decls = self.declarator_list()?;
         let semi = self.expect(";")?;
         if let [Declarator { name, value: Some(value), .. }] = decls[..] {
@@ -1762,7 +1761,7 @@ impl<'a> Builder<'a> {
             let semi = self.expect(";")?;
             return Ok(Item::Doc(self.d.cat(vec![kw, s1, c, s2, name, semi])));
         }
-        let ty = self.type_cell()?;
+        let (ty, dims) = self.data_type()?;
         let name = self.ident()?;
         let mut n = vec![name];
         if let Some(d) = self.dims()? {
@@ -1771,7 +1770,7 @@ impl<'a> Builder<'a> {
         }
         n.push(self.expect(";")?);
         let name = self.d.cat(n);
-        Ok(Item::Row(RowKind::Typedef, vec![Some(kw), ty, Some(name)]))
+        Ok(Item::Row(RowKind::Typedef, vec![Some(kw), ty, Some(dims.unwrap_or(self.run_on)), Some(name)]))
     }
 
     /// The rest of `import "DPI-C" [context|pure] [c_name =] function
@@ -1888,7 +1887,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        let ty = if self.at("interface") {
+        let (ty, dims) = if self.at("interface") {
             // A generic interface port: `interface bus` or
             // `interface.mp bus`.
             let mut v = vec![self.bump()];
@@ -1896,12 +1895,12 @@ impl<'a> Builder<'a> {
                 v.push(self.bump());
                 v.push(self.ident()?);
             }
-            Some(self.d.cat(v))
+            (Some(self.d.cat(v)), None)
         } else {
-            self.type_cell()?
+            self.data_type()?
         };
         let (name, value) = self.declarator()?;
-        let mut cells = vec![dir, ty];
+        let mut cells = vec![dir, ty, Some(dims.unwrap_or(self.run_on))];
         match value {
             Some(v) => {
                 cells.push(Some(name));
@@ -1934,9 +1933,9 @@ impl<'a> Builder<'a> {
     fn param_item(&mut self) -> Parsed<ListItem> {
         let first = self.begin_item();
         let kw = if self.at("parameter") || self.at("localparam") { Some(self.bump()) } else { None };
-        let ty = if self.at("type") { Some(self.bump()) } else { self.type_cell()? };
+        let (ty, dims) = if self.at("type") { (Some(self.bump()), None) } else { self.data_type()? };
         let (name, value) = self.declarator()?;
-        let mut cells = vec![kw, ty, Some(name)];
+        let mut cells = vec![kw, ty, Some(dims.unwrap_or(self.run_on)), Some(name)];
         if let Some(v) = value {
             cells.push(Some(v));
         }

@@ -31,7 +31,9 @@ pub fn build(src: &str, tokens: &[Token], cfg: &Config, lang: Lang) -> Built {
         vhdl: lang == Lang::Vhdl,
         in_index: 0,
         in_property: 0,
+        run_on: 0,
     };
+    p.run_on = p.d.text("");
     let items = p.file();
     Built { doc: p.d, items, warnings: p.warnings }
 }
@@ -189,6 +191,11 @@ pub(crate) struct Builder<'a> {
     /// `not`, `iff` and the other word operators of assertions apply.
     /// Elsewhere `or` separates events, as in `@(posedge a or posedge b)`.
     pub(crate) in_property: u32,
+    /// An empty cell that the cell before it runs on into when rows are
+    /// aligned. A declaration without packed dimensions has it in their
+    /// place, so that a wide type such as `int unsigned` does not push
+    /// the dimensions of the other rows to the right.
+    pub(crate) run_on: DocId,
 }
 
 impl<'a> Builder<'a> {
@@ -403,7 +410,8 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn join_cells(&mut self, cells: &[Option<DocId>], tight: bool) -> DocId {
         let mut v = Vec::new();
-        for c in cells.iter().flatten() {
+        let run_on = self.run_on;
+        for c in cells.iter().flatten().filter(|&&c| c != run_on) {
             if !v.is_empty() && !tight {
                 v.push(self.sp());
             }
@@ -429,16 +437,35 @@ impl<'a> Builder<'a> {
                     .collect()
             })
             .collect();
+        // Each column starts one space past the widest cell before it. A
+        // cell followed by `run_on` cells is not counted there, but before
+        // the column after them.
         let ncol = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-        let mut colw = vec![0u32; ncol];
         let mut present = vec![false; ncol];
         for (r, w) in rows.iter().zip(&widths) {
-            if let Some(w) = w {
-                for j in 0..w.len() {
-                    colw[j] = colw[j].max(w[j]);
-                    present[j] |= r[j].is_some();
+            if w.is_some() {
+                for (j, c) in r.iter().enumerate() {
+                    present[j] |= c.is_some_and(|c| c != self.run_on);
                 }
             }
+        }
+        let mut start = vec![0u32; ncol];
+        for k in 1..ncol {
+            let mut s = start[k - 1] + present[k - 1] as u32;
+            for (r, w) in rows.iter().zip(&widths) {
+                let Some(w) = w else { continue };
+                if r.get(k) == Some(&Some(self.run_on)) {
+                    continue;
+                }
+                let mut j = k - 1;
+                while j > 0 && r.get(j) == Some(&Some(self.run_on)) {
+                    j -= 1;
+                }
+                if j < w.len() && r[j].is_some_and(|c| c != self.run_on) {
+                    s = s.max(start[j] + w[j] + 1);
+                }
+            }
+            start[k] = s;
         }
         let mut out = Vec::new();
         for (r, w) in rows.iter().zip(&widths) {
@@ -447,18 +474,22 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let mut v = Vec::new();
-            for j in 0..w.len() {
-                if !present[j] {
+            let mut col = 0;
+            for (k, c) in r.iter().enumerate() {
+                let Some(c) = *c else { continue };
+                if c == self.run_on {
                     continue;
                 }
-                // Padding lines up only cells that stay on one line.
-                if let Some(c) = r[j] {
-                    v.push(self.d.flat(c));
+                if start[k] > col {
+                    v.push(self.d.spaces((start[k] - col) as usize));
                 }
-                v.push(self.d.spaces((colw[j] - w[j] + 1) as usize));
-            }
-            if let Some(Some(last)) = r.last() {
-                v.push(*last);
+                if k == w.len() {
+                    v.push(c);
+                } else {
+                    // Padding lines up only cells that stay on one line.
+                    v.push(self.d.flat(c));
+                    col = start[k] + w[k];
+                }
             }
             // A row drops its padding, for a small cost, when the padded
             // cells would not fit on one line with the rest of the row.

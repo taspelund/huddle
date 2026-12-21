@@ -7,9 +7,9 @@ module adder (
   output wire       carry_out
 );
 
-  wire [8:0] result;
-  reg [24:0] ticks;
-  reg        on;
+  wire [8:0]  result;
+  reg  [24:0] ticks;
+  reg         on;
   half_adder ha (
     .a     (a[0]),
     .b     (b[0]),
