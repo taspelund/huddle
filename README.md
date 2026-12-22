@@ -16,7 +16,8 @@ The crate is `huddle-fmt`, and it installs the `huddle` command.
 ```
 cargo install huddle-fmt    # or `cargo install --path .` from a checkout
 huddle rtl/ tb/             # format in place (honors .gitignore and `exclude`)
-huddle --check .            # list unformatted files, exit 1 if any
+huddle --check .            # show diffs of unformatted files, exit 1 if any
+huddle --check -l .         # list unformatted files instead
 huddle < in.sv > out.sv     # stdin to stdout
 huddle --stdin-filepath rtl/top.sv < rtl/top.sv   # config and language from the path
 ```

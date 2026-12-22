@@ -151,10 +151,11 @@ fn lang_flag_selects_vhdl_for_stdin() {
 }
 
 #[test]
-fn check_on_stdin_reports_through_the_exit_code() {
+fn check_on_stdin_shows_the_diff() {
     let root = tempdir("stdin-check");
     let (code, stdout, _) = huddle_stdin(&["--check"], &root, UNFORMATTED.as_bytes());
-    assert_eq!((code, stdout.as_slice()), (1, b"".as_slice()));
+    let diff = "Diff in <stdin>:1:\n module m;\n-assign a=b;\n+  assign a = b;\n endmodule\n";
+    assert_eq!((code, String::from_utf8(stdout).unwrap().as_str()), (1, diff));
     let (code, stdout, _) = huddle_stdin(&["--check"], &root, FORMATTED.as_bytes());
     assert_eq!((code, stdout.as_slice()), (0, b"".as_slice()));
 }
@@ -169,13 +170,50 @@ fn stdin_errors_name_stdin() {
 }
 
 #[test]
-fn check_lists_unformatted_files_and_writes_nothing() {
+fn check_shows_diffs_and_writes_nothing() {
     let root = tempdir("check");
-    std::fs::write(root.join("a.sv"), UNFORMATTED).unwrap();
+    // Two changes far enough apart to make two hunks.
+    let unformatted = "module m;\nassign a=b;\n  assign c = d;\n  assign e = f;\n  assign g = h;\n  assign i = j;\n  assign k = l;\n  assign m = n;\n  assign o = p;\nassign q=r;\nendmodule\n";
+    std::fs::write(root.join("a.sv"), unformatted).unwrap();
     std::fs::write(root.join("b.sv"), FORMATTED).unwrap();
     let (code, stdout, _) = huddle(&["--check", "a.sv", "b.sv"], &root);
+    let expected = "\
+Diff in a.sv:1:
+ module m;
+-assign a=b;
++  assign a = b;
+   assign c = d;
+   assign e = f;
+   assign g = h;
+Diff in a.sv:7:
+   assign k = l;
+   assign m = n;
+   assign o = p;
+-assign q=r;
++  assign q = r;
+ endmodule
+";
+    assert_eq!((code, stdout.as_str()), (1, expected));
+    let (code, stdout, _) = huddle(&["--check", "-l", "a.sv", "b.sv"], &root);
     assert_eq!((code, stdout.as_str()), (1, "a.sv\n"));
-    assert_eq!(std::fs::read_to_string(root.join("a.sv")).unwrap(), UNFORMATTED);
+    assert_eq!(std::fs::read_to_string(root.join("a.sv")).unwrap(), unformatted);
+
+    // Changes to trailing white space and to line endings stay visible.
+    let mixed = "module m;\r\n  assign a = b;  \r\n  assign c = d;\t\n  assign e = f;\nendmodule\r\n";
+    std::fs::write(root.join("c.sv"), mixed).unwrap();
+    let (code, stdout, _) = huddle(&["--check", "c.sv"], &root);
+    let expected = "\
+Diff in c.sv:1:
+ module m;
+-  assign a = b;··␍
+-  assign c = d;→
+-  assign e = f;
++  assign a = b;␍
++  assign c = d;␍
++  assign e = f;␍
+ endmodule
+";
+    assert_eq!((code, stdout.as_str()), (1, expected));
 }
 
 #[test]

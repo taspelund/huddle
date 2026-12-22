@@ -3,7 +3,7 @@ use clap::Parser;
 use huddle::config::{self, Loaded};
 use huddle::{Lang, format};
 use rayon::prelude::*;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,9 +19,14 @@ use std::process::ExitCode;
 #[command(name = "huddle", version)]
 struct Cli {
     paths: Vec<PathBuf>,
-    /// Do not write; list files that are not formatted and exit with 1.
+    /// Do not write; show what formatting would change and exit with 1 if
+    /// anything would.
     #[arg(long)]
     check: bool,
+    /// Print the names of files that formatting changes; with --check,
+    /// instead of their diffs.
+    #[arg(short = 'l', long)]
+    files_with_diff: bool,
     /// Use this config file instead of searching for one.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -121,10 +126,77 @@ fn run_stdin(cli: &Cli) -> Result<bool> {
         bail!("{name}: unsupported syntax (--strict)");
     }
     if cli.check {
+        if out.text != src {
+            report_change(cli, &name, &src, &out.text);
+        }
         return Ok(out.text == src);
     }
     std::io::stdout().write_all(&encode(&out.text, encoding))?;
     Ok(true)
+}
+
+/// Prints the name of a file that formatting changes, or with --check
+/// alone, the diff between `old` and `new` the way rustfmt prints it: a
+/// "Diff in FILE:LINE:" heading for each hunk, with three lines of
+/// context, colored when stdout is a terminal and NO_COLOR is unset. One
+/// print per file keeps parallel output from interleaving.
+fn report_change(cli: &Cli, name: &str, old: &str, new: &str) {
+    if cli.files_with_diff {
+        println!("{name}");
+        return;
+    }
+    if !cli.check {
+        return;
+    }
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    // Formatting gives every line the first line's ending, so endings can
+    // only change in a file that mixes them.
+    let crlf = old.matches("\r\n").count();
+    let mark_cr = crlf > 0 && crlf < old.matches('\n').count();
+    let diff = similar::TextDiff::from_lines(old, new);
+    let mut out = String::new();
+    for group in diff.grouped_ops(3) {
+        out.push_str(&format!("Diff in {name}:{}:\n", group[0].old_range().start + 1));
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let (sign, start) = match change.tag() {
+                    similar::ChangeTag::Delete => ('-', "\x1b[31m"),
+                    similar::ChangeTag::Insert => ('+', "\x1b[32m"),
+                    similar::ChangeTag::Equal => (' ', ""),
+                };
+                if start.is_empty() {
+                    out.push_str(&format!("{sign}{}\n", change.value().trim_end_matches(['\r', '\n'])));
+                    continue;
+                }
+                let line = visible_end(change.value(), mark_cr);
+                if color {
+                    out.push_str(&format!("{start}{sign}{line}\x1b[0m\n"));
+                } else {
+                    out.push_str(&format!("{sign}{line}\n"));
+                }
+            }
+        }
+    }
+    print!("{out}");
+}
+
+/// Shows what a terminal hides at the end of a changed line, so that a
+/// change to white space alone does not look like no change: trailing
+/// spaces as `·`, trailing tabs as `→`, and with `mark_cr`, a carriage
+/// return as `␍`.
+fn visible_end(value: &str, mark_cr: bool) -> String {
+    let line = value.strip_suffix('\n').unwrap_or(value);
+    let (line, cr) = match line.strip_suffix('\r') {
+        Some(l) => (l, true),
+        None => (line, false),
+    };
+    let code = line.trim_end_matches([' ', '\t']);
+    let mut s = code.to_string();
+    s.extend(line[code.len()..].chars().map(|c| if c == '\t' { '→' } else { '·' }));
+    if cr && mark_cr {
+        s.push('␍');
+    }
+    s
 }
 
 fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
@@ -141,11 +213,10 @@ fn format_file(cli: &Cli, path: &Path, lang: Lang) -> Outcome {
         if out.text == src {
             return Ok(Outcome::Unchanged);
         }
-        if cli.check {
-            println!("{name}");
-        } else {
+        if !cli.check {
             write_in_place(path, &encode(&out.text, encoding)).with_context(|| format!("writing {name}"))?;
         }
+        report_change(cli, &name, &src, &out.text);
         Ok(Outcome::Changed)
     })();
     result.unwrap_or_else(|e| {

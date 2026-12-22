@@ -76,7 +76,7 @@ for c in "${configs[@]}"; do
         -o -name '*.vhd' -o -name '*.vhdl' \) | wc -l | tr -d ' ')
 
     "$bin" -q --config "$work/huddle.toml" "$work/src" 2>"$work/first.err" || true
-    "$bin" -q --check --config "$work/huddle.toml" "$work/src" >"$work/second.out" 2>/dev/null || true
+    "$bin" -q --check -l --config "$work/huddle.toml" "$work/src" >"$work/second.out" 2>/dev/null || true
 
     internal=$(grep -c 'internal error' "$work/first.err" || true)
     unlexed=$(grep -v 'internal error' "$work/first.err" | grep -c '^error' || true)
