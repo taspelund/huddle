@@ -951,19 +951,37 @@ pub fn align_trailing_comments(s: &str, max_width: usize, enabled: bool) -> Stri
                 (code.trim_end().to_string(), rest.replace(SENTINEL, ""))
             })
             .collect();
+        // Split the run into groups whose comments all fit in max_width at
+        // the group's column, so a comment that cannot move ends the group
+        // instead of leaving its neighbors aligned around it.
         let w = |s: &str| s.chars().count();
-        let fits = |p: &(String, String)| w(&p.0) + w(&p.1) <= max_width;
-        let target = parts.iter().filter(|p| fits(p)).map(|p| w(&p.0)).max();
-        for p in &parts {
-            let pad = match target {
-                Some(t) if t >= w(&p.0) && t + w(&p.1) <= max_width => t - w(&p.0),
-                _ => 0,
-            };
-            out.push(format!("{}{}{}", p.0, " ".repeat(pad), p.1));
+        let mut start = 0;
+        let mut col = 0;
+        let mut longest = 0;
+        for (k, p) in parts.iter().enumerate() {
+            let c = col.max(w(&p.0));
+            let l = longest.max(w(&p.1));
+            if k > start && c + l > max_width {
+                push_aligned(&mut out, &parts[start..k], col);
+                start = k;
+                col = w(&p.0);
+                longest = w(&p.1);
+            } else {
+                col = c;
+                longest = l;
+            }
         }
+        push_aligned(&mut out, &parts[start..], col);
         i = j;
     }
     out.join("\n")
+}
+
+fn push_aligned(out: &mut Vec<String>, group: &[(String, String)], col: usize) {
+    for (code, comment) in group {
+        let pad = col - code.chars().count();
+        out.push(format!("{code}{}{comment}", " ".repeat(pad)));
+    }
 }
 
 #[cfg(test)]
